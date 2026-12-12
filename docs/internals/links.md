@@ -2,7 +2,7 @@
 
 `lib/links.ts` saves each result and reads it back, and `lib/refresh.ts` refreshes stale links in the background. `app/api/generate/route.ts` saves, and `app/l/[id]/llms.txt/route.ts` serves and schedules refreshes.
 
-**One save path.** `generateAndSave` in `lib/links.ts` covers generate, the response-size check, and writing the text and the record. The POST route and the refresh both call it, and the refresh adds its acceptance rule and conditional writes as options.
+**One save path.** `generateAndSave` in `lib/links.ts` covers generate, the response-size check, and writing the text and the record. The POST route and the refresh both call it, and both use the coverage checks in `lib/index-quality.ts`.
 
 ## IDs
 
@@ -15,7 +15,7 @@ Each link is two private blobs, written in this order:
 1. **`llms/{id}.txt`**, the text, with `cacheControlMaxAge: 60`.
 2. **`llms/{id}.json`**, the record, written only after the text `put` succeeds.
 
-A submit's writes are unconditional overwrites (`allowOverwrite: true`), so a manual submit always replaces the text and the record. A refresh's writes are conditional (`ifMatch`, see Refresh). A submit's writes take the request's one storage deadline (`SAVE_BUDGET_MS`, see `crawler.md`). A failed or timed-out text `put` gives `link: null`. A failed or timed-out record `put` is logged as "Could not save the llms.txt record", and the response keeps its link. The link then works with no record, like an older link.
+A submit checks the text ETag with `head`. A missing file allows a create-only write. For an existing file the submit reads its record, applies the coverage checks below and writes with `ifMatch` for the exact text version it checked. A stale writer or a rejected replacement returns its new text with `link: null` and `linkProtected: true`, leaving the saved copy alone. A refresh already has a record and lock so it skips these reads. A submit's reads and writes take the request's one storage deadline (`SAVE_BUDGET_MS`, see `crawler.md`). A failed or timed-out text `put` gives `link: null`. A failed or timed-out record `put` is logged as "Could not save the llms.txt record", and the response keeps its link. The link then works with no record, like an older link.
 
 The record is a separate blob, not a JSON envelope around the text, so a read streams the text without parsing up to 4.4 MB of JSON, and links saved before records existed need no fallback.
 
@@ -109,14 +109,14 @@ The route exports `maxDuration = 300` as a literal, the same as the POST route, 
    - `refreshFailures` is 3 or more (`stopped`).
 2. **Lock and count the attempt.** Write the record with `refreshStartedAt: now` and `refreshFailures + 1`, with `ifMatch` set to the record's ETag (strong, with `W/` stripped). A lost race gets a 412 and stops (`lost-lock`). Only the winner logs `refresh-start {id}` and keeps the new record ETag, `lockEtag`. A refresh killed by `maxDuration` or out of memory has already counted itself.
 3. **Rerun** `source` with the saved `request` and `scope` so the refresh targets the same link and respects both choices.
-4. **Accept** the new copy only if the run succeeded, fits the response-size limit, isn't newly truncated (`truncated` when the old copy wasn't), and has a `count` at least half the old one.
+4. **Check coverage.** For both submits and refreshes, keep the old copy if the new one is newly truncated, lost pages with failures, or lists fewer than half the previous count. Without a matching record, require a run with no truncation or failures. A first save without a prior file can be partial.
 5. **On accept**, write the text with `ifMatch: record.textEtag`. A 412 means a submit replaced the text first, so stop (`rejected text-changed`). Then write the record with `ifMatch: lockEtag`: the new `textEtag` and `generatedAt`, no `refreshStartedAt`, and `refreshFailures: 0`. If only that record write fails, the record keeps the lock's count and backoff. Blob ETags are content hashes, so what follows depends on the text:
    - **The text changed.** The record's `textEtag` no longer matches, and step 1 skips the link with `record-mismatch` until the next submit.
    - **The text is byte-identical.** Its ETag is unchanged, so the record still matches. The link retries after each backoff and stops after 3 attempts, still serving correct text.
 6. **On reject or error**, nothing more is written. The count and backoff from step 2 already apply.
 7. **Log** `refresh-end {id} accepted|rejected|error`, with the reason or the new count, and how long the run took.
 
-**Manual submits always win.** The POST route writes the text and the record unconditionally, with `refreshFailures: 0` and no `refreshStartedAt`. A submit during a refresh makes the refresh's conditional text write fail, so the submit's text and record survive. The exception is a submit whose text is byte-identical to the old copy: its ETag is unchanged, so the refresh's text write lands and only its record write fails. Submitting again is how to refresh shrunken docs, restart a stopped link, or repair a record that no longer matches. If two submits race, the record and the text may disagree, and step 1 skips refreshes until the next submit.
+**Concurrent runs.** The first write to change the text ETag wins. A successful submit clears the failure counter. A byte-identical write can leave the same ETag, and a race updating the two blobs can still cause a record mismatch. A later successful submit repairs the record.
 
 ### Time budget
 

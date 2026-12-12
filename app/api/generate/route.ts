@@ -39,15 +39,13 @@ export async function POST(request: Request) {
     return Response.json({ error: 'Choose "auto", "path" or "site" for scope.' }, { status: 400 });
   }
   try {
-    // `crawl: true` skips the site's own llms.txt and reads the pages instead. A submit writes
-    // the text and the record unconditionally, so it always wins over a background refresh.
     const outcome = await generateAndSave(url, crawl === true ? "crawl" : "auto", {
       scope,
       // One deadline for every storage call in this request (the text, then its record),
       // starting when the crawl ends.
       storage: () => AbortSignal.timeout(SAVE_BUDGET_MS),
     });
-    // Without conditional writes or a reject rule, the only rejection is the size check.
+    // A protected manual run still returns its text with no link.
     if (outcome.status === "rejected") {
       return Response.json(
         { error: "This index is too large. Choose This path and enter a smaller section’s URL." },
@@ -56,7 +54,7 @@ export async function POST(request: Request) {
     }
     const { source: _, ...result } = outcome.result;
     const link = outcome.id ? `${new URL(request.url).origin}/l/${outcome.id}/llms.txt` : null;
-    return Response.json({ ...result, link });
+    return Response.json({ ...result, link, linkProtected: outcome.status === "protected" });
   } catch (error) {
     return Response.json({ error: errorMessage(error) }, { status: 400 });
   }

@@ -518,6 +518,75 @@ const effectCleanup = {
   },
 } satisfies Rule;
 
+// Markdown pages used to vanish at both the start page and the queue. Keep content-type
+// handling in the page parser instead of branching around it in the crawl.
+const noSkippedMarkdown = {
+  meta: {
+    type: "problem",
+    docs: { description: "Parse Markdown responses with the other pages." },
+  },
+  create(context) {
+    return {
+      CallExpression(node) {
+        const [mime] = node.arguments;
+        if (
+          nameOf(node.callee) !== "includes" ||
+          mime?.type !== "Literal" ||
+          mime.value !== "text/markdown"
+        )
+          return;
+        const test = node.parent;
+        if (
+          (test.type === "ConditionalExpression" &&
+            test.consequent.type === "Literal" &&
+            test.consequent.value === null) ||
+          (test.type === "UnaryExpression" &&
+            test.operator === "!" &&
+            test.parent.type === "IfStatement")
+        ) {
+          context.report({
+            node,
+            message: "Pass Markdown through pageHtml so the crawl can index it.",
+          });
+        }
+      },
+    };
+  },
+} satisfies Rule;
+
+// Manual submissions used to overwrite a complete file unconditionally, even after a timeout.
+const protectSavedText = {
+  meta: {
+    type: "problem",
+    docs: { description: "Only replace the text version checked for coverage." },
+  },
+  create(context) {
+    return {
+      CallExpression(node) {
+        const [path, , options] = node.arguments;
+        if (
+          nameOf(node.callee) !== "put" ||
+          path?.type !== "CallExpression" ||
+          nameOf(path.callee) !== "textPath"
+        )
+          return;
+        const overwrite = property(options, "allowOverwrite");
+        if (
+          overwrite?.type === "Literal" &&
+          overwrite.value === true &&
+          !property(options, "ifMatch")
+        ) {
+          context.report({
+            node,
+            message:
+              "Create new files without overwrite, and require ifMatch to replace a checked copy.",
+          });
+        }
+      },
+    };
+  },
+} satisfies Rule;
+
 export default {
   meta: { name: "feed-in-docs" },
   rules: {
@@ -526,6 +595,8 @@ export default {
     "fetch-needs-deadline": fetchNeedsDeadline,
     "blob-get-cache": blobGetCache,
     "blob-etags": blobEtags,
+    "no-skipped-markdown": noSkippedMarkdown,
+    "protect-saved-text": protectSavedText,
     "effect-cleanup": effectCleanup,
   },
 };

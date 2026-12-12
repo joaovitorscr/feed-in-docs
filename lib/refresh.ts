@@ -122,15 +122,10 @@ export async function checkLink(id: string, servedEtag: string, requestStart: nu
       scope: record.scope ?? "auto",
       budgetMs,
       storage: () => AbortSignal.any([deadline, AbortSignal.timeout(SAVE_BUDGET_MS)]),
-      reject: (result) => {
-        if (result.truncated && !record.truncated) return "newly-truncated";
-        if (result.count * 2 < record.count) return `shrank ${record.count}->${result.count}`;
-        return null;
-      },
-      ifMatch: { text: record.textEtag, record: lockEtag },
+      refresh: { previous: record, lockEtag },
       fail,
     });
-    if (outcome.status === "rejected") {
+    if (outcome.status !== "saved") {
       return console.log(`refresh-end ${id} rejected ${outcome.reason} ${took()}`);
     }
     if (!outcome.id) return console.log(`refresh-end ${id} error text-not-saved ${took()}`);

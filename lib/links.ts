@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { BlobPreconditionFailedError, get, put } from "@vercel/blob";
+import { BlobNotFoundError, BlobPreconditionFailedError, get, head, put } from "@vercel/blob";
 
 import { generateLlmsTxt } from "@/lib/generate";
+import { replacementRisk } from "@/lib/index-quality";
 import type { ScopeMode } from "@/lib/scope";
 
 const ID_PATTERN = /^[a-f0-9]{16}$/;
@@ -39,18 +40,14 @@ export type LinkRecord = {
   refreshFailures?: number;
 };
 
-type GenerateResult = Awaited<ReturnType<typeof generateLlmsTxt>>;
-
 type SaveOptions = {
   scope: ScopeMode;
   /** The run's budget. The POST route uses `generateLlmsTxt`'s default. */
   budgetMs?: number;
   /** Makes the signal for both writes. Called when the run ends, so a long run can't eat into it. */
   storage: () => AbortSignal;
-  /** Returns why the run's result must not replace the saved copy, or `null` to save it. */
-  reject?: (result: GenerateResult) => string | null;
-  /** Conditional writes: the text only over this text ETag, the record only over this record ETag. */
-  ifMatch?: { text: string; record: string };
+  /** A refresh already holds the record lock and knows the previous coverage. */
+  refresh?: { previous: LinkRecord; lockEtag: string };
   /** Test-only failures, from `LINK_REFRESH_TEST_FAIL`: the run, or the record write, throws. */
   fail?: "run" | "record" | null;
 };
@@ -59,10 +56,8 @@ type SaveOptions = {
  * Generates the index for `input`, checks its size, then saves the text under an ID derived from
  * its source and scope choice and writes its record. The POST route and the background refresh both use it.
  *
- * - `rejected` with reason `too-large` when the response would pass Vercel's limit. Without
- *   `reject` and `ifMatch`, that's the only rejection.
- * - `rejected` with reason `text-changed` when `ifMatch.text` no longer matches: a manual submit
- *   replaced the text first, so nothing is written.
+ * - `rejected` when the response exceeds the limit, or a refresh would lose coverage.
+ * - `protected` returns a manual run's text without linking it to a different saved copy.
  * - `saved` with `id: null` when the text write failed: the text is still usable, only the link is
  *   lost. With `recordSaved: false`, the link works but has no matching record, which only loses
  *   refresh.
@@ -72,7 +67,7 @@ type SaveOptions = {
 export async function generateAndSave(
   input: string,
   request: LinkRecord["request"],
-  { scope, budgetMs, storage, reject, ifMatch, fail }: SaveOptions,
+  { scope, budgetMs, storage, refresh, fail }: SaveOptions,
 ) {
   if (fail === "run") throw new Error("LINK_REFRESH_TEST_FAIL=run");
   const result = await generateLlmsTxt(input, { budgetMs, crawl: request === "crawl", scope });
@@ -82,19 +77,30 @@ export async function generateAndSave(
   if (Buffer.byteLength(JSON.stringify({ text, ...response, link: null })) > MAX_RESPONSE_BYTES) {
     return { status: "rejected", reason: "too-large" } as const;
   }
-  const reason = reject?.(result);
-  if (reason) return { status: "rejected", reason } as const;
 
   const signal = storage();
   // Keep existing links for Auto. Explicit scopes must never replace each other's files.
   const key = scope === "auto" ? source : `${scope}\n${source}`;
   const id = createHash("sha256").update(key).digest("hex").slice(0, 16);
+  const protect = (reason: string) =>
+    refresh
+      ? ({ status: "rejected", reason } as const)
+      : ({ status: "protected", result, id: null, reason } as const);
   let textEtag: string;
   try {
+    const current = refresh?.previous.textEtag ?? (await currentTextEtag(id, signal));
+    if (current) {
+      const previous = refresh?.previous ?? (await readRecord(id, signal))?.record;
+      const risk = replacementRisk(
+        result,
+        previous && sameEtag(previous.textEtag, current) ? previous : undefined,
+      );
+      if (risk) return protect(risk);
+    }
     ({ etag: textEtag } = await put(textPath(id), text, {
       access: "private",
-      allowOverwrite: true,
-      ...(ifMatch && { ifMatch: ifMatch.text }),
+      allowOverwrite: Boolean(current),
+      ifMatch: current,
       addRandomSuffix: false,
       cacheControlMaxAge: 60,
       contentType: "text/plain; charset=utf-8",
@@ -102,7 +108,7 @@ export async function generateAndSave(
     }));
   } catch (error) {
     if (error instanceof BlobPreconditionFailedError) {
-      return { status: "rejected", reason: "text-changed" } as const;
+      return protect("text-changed");
     }
     // The generated text is still usable, so a storage failure only costs the link.
     console.error("Could not save llms.txt", error);
@@ -122,12 +128,22 @@ export async function generateAndSave(
   };
   try {
     if (fail === "record") throw new Error("LINK_REFRESH_TEST_FAIL=record");
-    await writeRecord(id, record, signal, ifMatch?.record);
+    await writeRecord(id, record, signal, refresh?.lockEtag);
   } catch (error) {
     console.error("Could not save the llms.txt record", error);
     return { status: "saved", result, id, recordSaved: false } as const;
   }
   return { status: "saved", result, id, recordSaved: true } as const;
+}
+
+/** A missing file permits creation. Any other read error must leave storage untouched. */
+async function currentTextEtag(id: string, signal: AbortSignal) {
+  try {
+    return (await head(textPath(id), { abortSignal: signal })).etag;
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) return undefined;
+    throw error;
+  }
 }
 
 /**
