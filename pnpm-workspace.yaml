@@ -5,6 +5,7 @@ allowBuilds:
   unrs-resolver: true
   msw: false
   core-js: false
+  esbuild: false
 
 minimumReleaseAge: 4320
 blockExoticSubdeps: true
