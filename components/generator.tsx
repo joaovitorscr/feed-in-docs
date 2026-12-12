@@ -29,11 +29,10 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group";
-import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item";
-import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MAX_SITEMAP_FILES, RUN_BUDGET_LABEL } from "@/lib/limits";
+import { PROGRESS_TYPE, readProgress, type Progress, type ReportProgress } from "@/lib/progress";
 import { isScopeMode, scopeRule, type ScopeMode } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 
@@ -90,20 +89,14 @@ function scopeHint(input: string, mode: ScopeMode) {
     : `Only ${path} and the pages below it.`;
 }
 
-// The timer only reaches the first two steps, so both are true whether the site's own llms.txt
-// is used or the pages are crawled.
-const LOADING_MESSAGES = [
-  "Checking for an llms.txt and a sitemap",
-  "Reading the documentation",
-  "Extracting titles and descriptions",
-  "Composing your llms.txt",
-];
-
-/** A `crawl: true` request skips the llms.txt check, so its first step names only the sitemap. */
-const CRAWL_LOADING_MESSAGES = ["Reading the sitemap", ...LOADING_MESSAGES.slice(1)];
-
-/** The API reports no progress, so the timer stops on the crawl, which takes nearly all the time. */
-const CRAWL_STEP = 1;
+const STAGE_LABELS = {
+  starting: "Opening the documentation",
+  checking: "Checking for a published llms.txt",
+  sitemaps: "Reading sitemaps",
+  pages: "Reading documentation pages",
+  composing: "Building the index",
+  saving: "Saving your link",
+} satisfies Record<Progress["stage"], string>;
 
 /** Kept visible by MiddleTruncate: the end of a URL is what tells two docs sections apart. */
 const URL_TAIL_LENGTH = 16;
@@ -134,16 +127,30 @@ function statusMessage(status: number) {
 }
 
 /** Pass `crawl` to skip the site's own llms.txt and read the pages instead. */
-async function requestLlmsTxt(url: string, crawl: boolean, scope: ScopeMode): Promise<Result> {
+async function requestLlmsTxt(
+  url: string,
+  crawl: boolean,
+  scope: ScopeMode,
+  signal: AbortSignal,
+  onProgress: ReportProgress,
+): Promise<Result> {
   let response: Response;
   try {
     response = await fetch("/api/generate", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Accept: PROGRESS_TYPE },
+      signal,
       body: JSON.stringify({ url, scope, crawl }),
     });
   } catch {
     throw new Error("Could not reach Feed in Docs. Check your connection and try again.");
+  }
+  if (
+    response.ok &&
+    response.body &&
+    response.headers.get("content-type")?.includes(PROGRESS_TYPE)
+  ) {
+    return readProgress<Result>(response.body, onProgress);
   }
   const body = await response.text();
   let data: (Result & { error?: string }) | null = null;
@@ -180,22 +187,41 @@ export function Generator() {
   const [error, setError] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
   const [scope, setScope] = useState<ScopeMode>("auto");
-  const [crawlRequested, setCrawlRequested] = useState(false);
+  const [progress, setProgress] = useState<Progress>({ stage: "starting" });
+  const active = useRef<AbortController | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedback | null>(null);
   const copyTimer = useRef<number>(undefined);
 
+  useEffect(() => () => active.current?.abort(), []);
+
+  function cancel() {
+    active.current?.abort();
+    active.current = null;
+    setPhase(result ? "result" : "idle");
+  }
+
   async function run(url: string, crawl: boolean) {
+    const controller = new AbortController();
+    active.current = controller;
     setError("");
     setCopyFeedback(null);
     setSourceUrl(url);
-    setCrawlRequested(crawl);
+    setProgress({ stage: "starting" });
     setPhase("loading");
     try {
-      setResult(await requestLlmsTxt(url, crawl, scope));
+      const next = await requestLlmsTxt(url, crawl, scope, controller.signal, (update) => {
+        if (!controller.signal.aborted) setProgress(update);
+      });
+      if (controller.signal.aborted) return;
+      setResult(next);
       setPhase("result");
     } catch (cause) {
+      if (controller.signal.aborted) return;
       setError(cause instanceof Error ? cause.message : "Could not generate llms.txt.");
+      setResult(null);
       setPhase("idle");
+    } finally {
+      if (active.current === controller) active.current = null;
     }
   }
 
@@ -254,7 +280,7 @@ export function Generator() {
           onSubmit={generate}
         />
       ) : (
-        <LoadingStage url={sourceUrl} scope={scope} crawl={crawlRequested} />
+        <LoadingStage url={sourceUrl} scope={scope} progress={progress} onCancel={cancel} />
       )}
     </Card>
   );
@@ -386,16 +412,18 @@ function IdleStage({
   );
 }
 
-/** `crawl` is true for a request sent with `crawl: true`, which never checks for an llms.txt. */
-function LoadingStage({ url, scope, crawl }: { url: string; scope: ScopeMode; crawl: boolean }) {
-  const messages = crawl ? CRAWL_LOADING_MESSAGES : LOADING_MESSAGES;
+function LoadingStage({
+  url,
+  scope,
+  progress,
+  onCancel,
+}: {
+  url: string;
+  scope: ScopeMode;
+  progress: Progress;
+  onCancel: () => void;
+}) {
   const elapsedRef = useRef<HTMLSpanElement>(null);
-  const [step, setStep] = useState(0);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setStep((index) => Math.min(index + 1, CRAWL_STEP)), 2600);
-    return () => window.clearInterval(id);
-  }, []);
 
   useEffect(() => {
     const startedAt = Date.now();
@@ -415,31 +443,33 @@ function LoadingStage({ url, scope, crawl }: { url: string; scope: ScopeMode; cr
         <p>Scope · {SCOPE_LABELS[scope]}</p>
       </div>
 
-      <ItemGroup className="gap-2">
-        {messages.map((message, index) => {
-          const active = index === step;
-          return (
-            <Item
-              key={message}
-              role="listitem"
-              aria-current={active ? "step" : undefined}
-              className={cn(active ? "bg-background" : "opacity-30")}
-            >
-              <ItemContent>
-                <span className={cn("type-caption", active && "text-rank dark:text-brand")}>
-                  Step {index + 1}
-                </span>
-                <ItemTitle className="text-xl font-bold wrap-anywhere">{message}</ItemTitle>
-              </ItemContent>
-              {active && (
-                <ItemActions>
-                  <Spinner aria-hidden className="size-5" />
-                </ItemActions>
-              )}
-            </Item>
-          );
-        })}
-      </ItemGroup>
+      <div className="flex flex-col items-center gap-4">
+        <p role="status" className="text-center type-headline-md">
+          {STAGE_LABELS[progress.stage]}
+        </p>
+        {progress.stage === "pages" && (
+          <>
+            <dl className="grid w-full grid-cols-3 gap-2 text-center">
+              {[
+                { label: "Pages read", value: progress.read },
+                { label: "Pending", value: progress.pending },
+                { label: "Unreadable", value: progress.failed },
+              ].map(({ label, value }) => (
+                <div
+                  key={label}
+                  className="flex min-w-0 flex-col-reverse justify-end gap-1 rounded-2xl bg-background px-2 py-4 wrap-anywhere"
+                >
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="type-headline-md tabular-nums">{numberFormat.format(value)}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="text-center text-muted-foreground">
+              The queue can grow as we discover more links.
+            </p>
+          </>
+        )}
+      </div>
 
       <p className="text-center text-muted-foreground">
         <span ref={elapsedRef} className="tabular-nums">
@@ -448,9 +478,11 @@ function LoadingStage({ url, scope, crawl }: { url: string; scope: ScopeMode; cr
         so far. Large sites stop after {RUN_BUDGET_LABEL}.
       </p>
 
-      <p aria-live="polite" className="sr-only">
-        {messages[step]}
-      </p>
+      {progress.stage !== "saving" && (
+        <Button type="button" variant="outline" className="self-center" onClick={onCancel}>
+          Cancel
+        </Button>
+      )}
     </CardContent>
   );
 }

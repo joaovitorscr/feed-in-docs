@@ -3,6 +3,7 @@ import { BlobNotFoundError, BlobPreconditionFailedError, get, head, put } from "
 
 import { generateLlmsTxt } from "@/lib/generate";
 import { replacementRisk } from "@/lib/index-quality";
+import type { ReportProgress } from "@/lib/progress";
 import type { ScopeMode } from "@/lib/scope";
 
 const ID_PATTERN = /^[a-f0-9]{16}$/;
@@ -41,6 +42,8 @@ export type LinkRecord = {
 };
 
 type SaveOptions = {
+  signal?: AbortSignal;
+  onProgress?: ReportProgress;
   scope: ScopeMode;
   /** The run's budget. The POST route uses `generateLlmsTxt`'s default. */
   budgetMs?: number;
@@ -67,10 +70,16 @@ type SaveOptions = {
 export async function generateAndSave(
   input: string,
   request: LinkRecord["request"],
-  { scope, budgetMs, storage, refresh, fail }: SaveOptions,
+  { scope, budgetMs, storage, refresh, fail, signal: caller, onProgress }: SaveOptions,
 ) {
   if (fail === "run") throw new Error("LINK_REFRESH_TEST_FAIL=run");
-  const result = await generateLlmsTxt(input, { budgetMs, crawl: request === "crawl", scope });
+  const result = await generateLlmsTxt(input, {
+    budgetMs,
+    crawl: request === "crawl",
+    scope,
+    signal: caller,
+    onProgress,
+  });
   const generatedAt = new Date().toISOString();
   const { text, source, ...response } = result;
   // Measured on the response body, where JSON escaping makes the text longer.
@@ -78,7 +87,9 @@ export async function generateAndSave(
     return { status: "rejected", reason: "too-large" } as const;
   }
 
-  const signal = storage();
+  caller?.throwIfAborted();
+  onProgress?.({ stage: "saving" });
+  const signal = caller ? AbortSignal.any([caller, storage()]) : storage();
   // Keep existing links for Auto. Explicit scopes must never replace each other's files.
   const key = scope === "auto" ? source : `${scope}\n${source}`;
   const id = createHash("sha256").update(key).digest("hex").slice(0, 16);
@@ -107,6 +118,7 @@ export async function generateAndSave(
       abortSignal: signal,
     }));
   } catch (error) {
+    caller?.throwIfAborted();
     if (error instanceof BlobPreconditionFailedError) {
       return protect("text-changed");
     }

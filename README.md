@@ -115,6 +115,12 @@ The response looks like this:
 
 A result over 4.4 MB, measured as the JSON response, returns HTTP 413. Any other error returns HTTP 400 with `{ "error": "..." }`.
 
+### Live progress and cancellation
+
+The web app shows the current stage, elapsed time and live counts. Pending includes queued and in-flight pages and can grow as new links turn up. The final index can have fewer entries than pages read because redirects and duplicate links are resolved before export. **Cancel** stops a crawl and restores the form or the published result. Once saving starts the button disappears.
+
+API requests default to the single JSON response above. Send `Accept: application/x-ndjson` to receive newline-delimited JSON. The stream sends `{"progress":{"stage":"pages","read":19,"pending":161,"failed":1}}` during a crawl and ends with `{"result":…}` or `{"error":"…"}`. Invalid inputs detected before streaming return an HTTP 400 JSON response. Close the connection to cancel a crawl.
+
 ## Limits
 
 The crawler makes 8 requests at a time, gives each one 8 seconds, and follows up to 3 redirects per request. Only the URL you entered may redirect to another site, and every hop is checked. Pages can be up to 1 MB and sitemaps up to 10 MB.

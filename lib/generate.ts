@@ -21,6 +21,7 @@ import {
   PAGE_CHROME,
   projectName,
 } from "@/lib/metadata";
+import type { ReportProgress } from "@/lib/progress";
 import { sectionLines } from "@/lib/sections";
 import { escapeMarkdown, truncate } from "@/lib/text";
 
@@ -465,18 +466,28 @@ export async function generateLlmsTxt(
     budgetMs = RUN_BUDGET_MS,
     crawl = false,
     scope = "auto",
+    signal,
+    onProgress,
   }: {
     budgetMs?: number;
     crawl?: boolean;
     scope?: ScopeMode;
+    signal?: AbortSignal;
+    onProgress?: ReportProgress;
   } = {},
 ) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DeadlineError()), budgetMs);
   try {
-    return await crawlSite(input, controller.signal, crawl, scope);
+    const deadline = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    deadline.throwIfAborted();
+    onProgress?.({ stage: "starting" });
+    const result = await crawlSite(input, deadline, crawl, scope, onProgress);
+    signal?.throwIfAborted();
+    return result;
   } finally {
     clearTimeout(timer);
+    controller.abort();
   }
 }
 
@@ -485,6 +496,7 @@ async function crawlSite(
   deadline: AbortSignal,
   crawlOnly: boolean,
   scope: ScopeMode,
+  onProgress?: ReportProgress,
 ) {
   let start: URL;
   try {
@@ -512,6 +524,7 @@ async function crawlSite(
   anchor.search = "";
   const rule = scopeRule(start, scope, anchor);
   if (!crawlOnly) {
+    onProgress?.({ stage: "checking" });
     const published = await readPublished(anchor, rule, deadline);
     if (published) {
       // A published file is read whole, so nothing is left unread.
@@ -533,6 +546,7 @@ async function crawlSite(
   }
   // Only a published file can stand in for a start page too large to read.
   if (startResult instanceof PageTooLargeError) throw startResult;
+  onProgress?.({ stage: "sitemaps" });
   const {
     pages: sitemap,
     cutOff: sitemapCutOff,
@@ -582,6 +596,7 @@ async function crawlSite(
   // A page whose redirects land outside the scope, or in an older version copy the filter
   // skips, is dropped, and its links aren't followed. It isn't counted as failed.
   // At the deadline, no new fetch starts, and a fetch it cut short counts as unread.
+  let read = 1;
   const crawled = new Map<string, Page | null>();
   const landed = (page: Page | null | undefined) =>
     page && inScope(page.url, prefix) && !versions.skips(page.url.href) ? page : null;
@@ -594,14 +609,17 @@ async function crawlSite(
       if (error === deadline.reason) unread++;
       else failed++;
     }
-    if (page)
+    if (page) {
+      read++;
       page.links = [
         ...new Set(page.links.filter((link) => inScope(new URL(link), prefix)).map(schedule)),
       ];
+    }
     crawled.set(href, page);
   }
   const inFlight = new Set<Promise<void>>();
   let next = 0;
+  let nextReportAt = 0;
   for (;;) {
     while (inFlight.size < CONCURRENCY && !deadline.aborted) {
       while (next < queue.length && versions.skips(queue[next])) next++;
@@ -611,9 +629,15 @@ async function crawlSite(
       });
       inFlight.add(task);
     }
+    if (onProgress && !deadline.aborted && (Date.now() >= nextReportAt || !inFlight.size)) {
+      onProgress({ stage: "pages", read, pending: queue.length - next + inFlight.size, failed });
+      nextReportAt = Date.now() + 250;
+    }
     if (!inFlight.size) break;
     await Promise.race(inFlight);
   }
+  if (deadline.aborted && !(deadline.reason instanceof DeadlineError)) throw deadline.reason;
+  onProgress?.({ stage: "composing" });
   // Queued and never started. The queue holds each page once, so this counts pages.
   unread += queue.slice(next).filter((href) => !versions.skips(href)).length;
 
