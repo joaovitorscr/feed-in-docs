@@ -186,3 +186,33 @@ tester.run("effect-cleanup", rules["effect-cleanup"], {
     },
   ],
 });
+
+tester.run("no-skipped-markdown", rules["no-skipped-markdown"], {
+  valid: [
+    "const page = parsePage(pageHtml(result), result.url);",
+    'const md = type.includes("text/markdown");',
+  ],
+  invalid: [
+    {
+      code: 'const startPage = startResult.type.includes("text/markdown") ? null : parsePage(startResult.text, startResult.url);',
+      errors: 1,
+    },
+    {
+      code: 'if (!result.type.includes("text/markdown")) page = landed(parsePage(result.text, result.url));',
+      errors: 1,
+    },
+  ],
+});
+
+tester.run("protect-saved-text", rules["protect-saved-text"], {
+  valid: [
+    "put(textPath(id), text, { allowOverwrite: Boolean(current), ifMatch: current });",
+    "put(recordPath(id), record, { allowOverwrite: true });",
+  ],
+  invalid: [
+    {
+      code: "put(textPath(id), text, {allowOverwrite: true, ...(ifMatch && { ifMatch: ifMatch.text })});",
+      errors: 1,
+    },
+  ],
+});

@@ -2,6 +2,7 @@ import { load } from "cheerio";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { MAX_SITEMAP_FILES, RUN_BUDGET_MS } from "@/lib/limits";
+import { isMarkdown, pageHtml } from "@/lib/markdown";
 import { entryInScope, publishedLlmsTxt } from "@/lib/published";
 import {
   inScope,
@@ -159,20 +160,20 @@ async function readText(response: Response, maxBytes: number, url: URL) {
 type FetchKind = "page" | "sitemap" | "llms" | "robots";
 
 const ACCEPT: Record<FetchKind, string> = {
-  page: "text/html",
+  page: "text/html, text/markdown;q=0.9",
   sitemap: "application/xml, text/xml",
   llms: "text/markdown, text/plain",
   robots: "text/plain",
 };
 
-function acceptsType(kind: FetchKind, type: string) {
+function acceptsType(kind: FetchKind, type: string, url: URL) {
   // A published llms.txt or a robots.txt may come as any type but HTML, so a soft-404 page is
   // rejected. An llms.txt body is checked after reading.
   if (kind === "llms" || kind === "robots")
     return !type.includes("text/html") && !type.includes("application/xhtml");
   return (
     type.includes("text/html") ||
-    type.includes("text/markdown") ||
+    isMarkdown(type, url) ||
     (kind === "sitemap" && (type.includes("xml") || type.includes("text/plain")))
   );
 }
@@ -210,8 +211,9 @@ async function fetchText(
       continue;
     }
     if (!response.ok) throw new Error(`Documentation returned HTTP ${response.status}.`);
-    const type = response.headers.get("content-type") ?? "";
-    if (!acceptsType(kind, type)) throw new Error("This URL did not return a documentation page.");
+    const type = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
+    if (!acceptsType(kind, type, current))
+      throw new Error("This URL did not return a documentation page.");
     const maxBytes = kind === "sitemap" ? MAX_SITEMAP_BYTES : MAX_BYTES;
     const length = Number(response.headers.get("content-length") ?? 0);
     if (length > maxBytes) throw new PageTooLargeError(current);
@@ -539,10 +541,8 @@ async function crawlSite(
     ? typedSitemap
     : await sitemapPages(anchor, deadline);
   // Links on the start page resolve against the URL it landed on.
-  const startPage = startResult.type.includes("text/markdown")
-    ? null
-    : parsePage(startResult.text, startResult.url);
-  const candidates = [...new Set([...sitemap, ...(startPage?.links ?? [])])];
+  const startPage = parsePage(pageHtml(startResult), startResult.url);
+  const candidates = [...new Set([...sitemap, ...startPage.links])];
   let prefix = rule.path;
   if (rule.widenable) {
     const found = new Set(
@@ -589,7 +589,7 @@ async function crawlSite(
     let page: Page | null = null;
     try {
       const result = await fetchText(new URL(href), anchor.origin, deadline);
-      if (!result.type.includes("text/markdown")) page = landed(parsePage(result.text, result.url));
+      page = landed(parsePage(pageHtml(result), result.url));
     } catch (error) {
       if (error === deadline.reason) unread++;
       else failed++;

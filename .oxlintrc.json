@@ -19,6 +19,8 @@
     {
       "files": ["lib/**", "app/**/route.ts"],
       "rules": {
+        "feed-in-docs/no-skipped-markdown": "error",
+        "feed-in-docs/protect-saved-text": "error",
         "feed-in-docs/no-unbounded-body": "error",
         "feed-in-docs/fetch-needs-deadline": "error"
       }

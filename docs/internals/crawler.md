@@ -104,7 +104,7 @@ A candidate that fails any step, or any network error, is skipped. If neither is
 
 **Links** come from every `a[href]`. The hash and query are removed, and only same-origin links are kept. A path ending in `.png`, `.jpg`, `.jpeg`, `.svg`, `.pdf`, `.zip`, `.webp`, `.gif`, `.json` or `.xml` is dropped.
 
-**Fetches** accept `text/html` and `text/markdown`, and sitemaps also accept XML and `text/plain`. A published llms.txt candidate accepts any type but HTML (see Published files). A page served as `text/markdown` is fetched but not listed. Redirects are followed by hand, up to 3. The start page may redirect to another origin; every later fetch, sitemaps included, must stay on the anchor's origin.
+**Fetches** accept `text/html` and `text/markdown`, and sitemaps also accept XML and `text/plain`. A published llms.txt candidate accepts any type but HTML (see Published files). Pages served as `text/markdown`, `text/x-markdown` or plain text with a `.md` or `.markdown` path go through the same parser as HTML. `lib/markdown.ts` drops leading YAML front matter and converts Markdown to an in-memory HTML fragment using marked. Headings, paragraphs and relative links then follow the HTML rules, including for the start page. Only the index is returned. Redirects are followed by hand, up to 3. The start page may redirect to another origin; every later fetch, sitemaps included, must stay on the anchor's origin.
 
 ## Dedupe
 
@@ -179,7 +179,7 @@ The budgets live in `lib/limits.ts`. `app/api/generate/route.ts` exports `maxDur
 
 ## Response
 
-`generateLlmsTxt` returns `text`, `count`, `failed`, `truncated`, `timedOut`, `unread`, `unreadIsLowerBound`, `mode`, `publishedUrl`, `filtered`, `scope` and `source`. The route sends everything but `source`, and adds `link`.
+`generateLlmsTxt` returns `text`, `count`, `failed`, `truncated`, `timedOut`, `unread`, `unreadIsLowerBound`, `mode`, `publishedUrl`, `filtered`, `scope` and `source`. The route sends everything but `source`, and adds `link` and `linkProtected` (see `links.md`).
 
 - **`mode`** is `"published"` or `"crawled"`. A crawl has `publishedUrl: null` and `filtered: false`, and its `scope` is the folder it crawled, after any widening.
 

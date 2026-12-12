@@ -55,6 +55,7 @@ type Result = {
   filtered: boolean;
   scope: string;
   link: string | null;
+  linkProtected?: boolean;
 };
 type Phase = "idle" | "loading" | "result";
 type CopyTarget = "link" | "text";
@@ -677,7 +678,10 @@ function ResultStage({
           />
         ) : (
           <p className="col-span-full text-muted-foreground lg:flex-1">
-            We couldn&apos;t save a link this time. You can still copy or download the text.
+            {result.linkProtected
+              ? "We kept the previous index at its link. "
+              : "We couldn’t save a link this time. "}
+            You can still copy or download this text.
           </p>
         )}
         {result.link && (

@@ -196,7 +196,8 @@ export const SCENARIOS: Record<string, Scenario> = {
         unread: 3900,
         unreadIsLowerBound: false,
         ...crawled(WORST_SCOPE),
-        link: LINK,
+        link: null,
+        linkProtected: true,
       }),
   },
   stoppedInSitemaps: {
