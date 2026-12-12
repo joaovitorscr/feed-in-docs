@@ -1,5 +1,6 @@
 import { SAVE_BUDGET_MS } from "@/lib/limits";
 import { generateAndSave } from "@/lib/links";
+import { isScopeMode } from "@/lib/scope";
 
 export const runtime = "nodejs";
 
@@ -25,18 +26,23 @@ function errorMessage(error: unknown) {
 export async function POST(request: Request) {
   let url: unknown;
   let crawl: unknown;
+  let scope: unknown;
   try {
-    ({ url, crawl } = await request.json());
+    ({ url, crawl, scope = "auto" } = await request.json());
   } catch {
     return Response.json({ error: "Enter a documentation URL." }, { status: 400 });
   }
   if (typeof url !== "string" || url.length > 2048) {
     return Response.json({ error: "Enter a valid documentation URL." }, { status: 400 });
   }
+  if (!isScopeMode(scope)) {
+    return Response.json({ error: 'Choose "auto", "path" or "site" for scope.' }, { status: 400 });
+  }
   try {
     // `crawl: true` skips the site's own llms.txt and reads the pages instead. A submit writes
     // the text and the record unconditionally, so it always wins over a background refresh.
     const outcome = await generateAndSave(url, crawl === true ? "crawl" : "auto", {
+      scope,
       // One deadline for every storage call in this request (the text, then its record),
       // starting when the crawl ends.
       storage: () => AbortSignal.timeout(SAVE_BUDGET_MS),
@@ -44,7 +50,7 @@ export async function POST(request: Request) {
     // Without conditional writes or a reject rule, the only rejection is the size check.
     if (outcome.status === "rejected") {
       return Response.json(
-        { error: "This site's index is too large. Try a narrower URL, like one docs section." },
+        { error: "This index is too large. Choose This path and enter a smaller section’s URL." },
         { status: 413 },
       );
     }

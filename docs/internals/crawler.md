@@ -6,7 +6,13 @@ A run has two modes. If the site publishes a usable llms.txt, the result is that
 
 ## Scope
 
-The crawl stays on one origin and inside one folder, the scope. Both come from the anchor: the URL the start page landed on after its redirects, with its hash and query removed. Only the start page may redirect to another origin, so `docs.readthedocs.io/en/stable/` anchors on `docs.readthedocs.com/platform/stable/`. `source`, and so the saved link's ID, stays the typed URL with its hash and query removed. `scopePath` picks the folder from the anchor's path with the first rule that matches:
+The POST body and `generateLlmsTxt` accept an optional `scope` choice independent of `crawl`. The route rejects unknown choices with HTTP 400. The response's `scope` is the effective folder, always ending in a slash. The origin comes from the anchor, the URL where the start page landed after redirects. Only the start page may change origin. The submitted URL without its query and fragment is `source`. The saved link uses `source` and the scope choice (see `links.md`).
+
+`scopeRule` supplies the same initial folder and widening rule to published files and crawls.
+
+- **This path** (`"path"`) uses the submitted path and never widens. `/docs/api`, `/docs/api/` and `/docs/api/index.html` select `/docs/api/`. A starting URL that lands at `/docs/api/intro` keeps that selection. Landing outside it returns an error before checking published files or scheduling other pages.
+- **Whole site** (`"site"`) uses `/` on the anchor's origin. Normal discovery, version filtering and limits still apply.
+- **Auto** (`"auto"`, the default) derives the section from the anchor. For example, `docs.readthedocs.io/en/stable/` anchors on `docs.readthedocs.com/platform/stable/`. The first matching rule below determines the initial folder.
 
 1. **`docs` or `documentation` segment** (any case). The scope ends at that segment: `/en/docs/guides/intro` → `/en/docs/`. If the next segment is a numeric version, the scope extends through it: `/docs/3.8.1/installation` → `/docs/3.8.1/`.
 2. **No trailing slash.** The parent folder: `/guide/intro` → `/guide/`.
@@ -17,7 +23,7 @@ The crawl stays on one origin and inside one folder, the scope. Both come from t
 - `isNumericVersion`: `^\d+(\.\d+)+$`, `^\d+\.x$` or `^v\d+(\.\d+)*$`. So `3.8.1`, `2.x` and `v4` match, and `3` doesn't.
 - `isReleaseChannel`: exactly `latest`, `stable`, `next`, `canary`, `nightly`, `dev` or `unreleased`.
 
-**Widening (rule 3 only).** `widenScope` runs once, after the start page and the sitemaps are read. It counts the distinct same-origin URLs inside the scope: the start URL, the sitemap URLs and the start page's links. If there are fewer than 5 (`MIN_SCOPE_URLS`), the scope widens once to its parent folder. It doesn't widen when:
+**Widening (Auto rule 3 only).** `widenScope` runs once, after the start page and the sitemaps are read. It counts the distinct same-origin URLs inside the scope: the start URL, the sitemap URLs and the start page's links. If there are fewer than 5 (`MIN_SCOPE_URLS`), the scope widens once to its parent folder. It doesn't widen when:
 
 - the parent is `/`, or
 - the segment being dropped is a numeric version or a release channel.
@@ -43,13 +49,13 @@ Docs sites often keep a full copy of the docs per release beside the current one
 - **Redirects into a copy.** Both places also check where a page landed. A page that redirects into a skipped copy (`/docs/x` → `/docs/3.9.2/x`) is dropped like a page that lands outside the scope: no entry, and its links aren't followed.
 - **Counting.** A skipped URL isn't `failed` and isn't `unread`.
 
-A versioned start URL indexes that version: `/docs/3.8.1/installation` gives `/docs/3.8.1/` and nothing else.
+In Auto, a versioned start URL indexes that version. `/docs/3.8.1/installation` gives `/docs/3.8.1/` and nothing else.
 
 ## Published files
 
 The check runs after the start fetch and re-anchoring, before sitemap discovery, and only when `crawl` isn't set.
 
-**Candidates.** `{scope}llms.txt`, when the scope isn't `/`, and `/llms.txt`. Both are fetched at once, through `fetchText` with `Accept: text/markdown, text/plain`, so they share the run deadline, the 8-second timeout, the DNS check, the 1 MB limit and the same-origin redirect rule. A scope file that redirects to `/llms.txt` (Supabase) is treated as the root file. The scope's own file wins if it's used; the root file is used otherwise.
+**Candidates.** Try the selected folder's `llms.txt` first. For This path, also try the automatic section's file when that section contains the chosen path. Try `/llms.txt` last. For example, `/docs/api` with This path tries `/docs/api/llms.txt`, `/docs/llms.txt`, then `/llms.txt`. Whole site tries only `/llms.txt`. All distinct candidates are fetched at once, through `fetchText` with `Accept: text/markdown, text/plain`, so they share the run deadline, the 8-second timeout, the DNS check, the 1 MB limit and the same-origin redirect rule. A scope file that redirects to `/llms.txt` (Supabase) is treated as the root file. The first usable file in candidate order wins.
 
 **Validation**, in order. Status and headers are checked before any of the body is read:
 
@@ -72,9 +78,9 @@ A candidate that fails any step, or any network error, is skipped. If neither is
 - **Verbatim** (`filtered: false`): every entry is valid, absolute, fragment-free and unique, so nothing needs rewriting. The text is the file as served, minus a leading BOM. The served copy lives on our origin, where relative links would break, so a file with any relative link is rebuilt.
 - **Rebuilt** (`filtered: true`): everything else. The text keeps the H1, the first blockquote, each H2 that still has valid entries, and those entries in their original order and indentation, with absolute URLs and no fragments. Entries before the first H2 come first, with no heading. Other prose, H3s and later blockquotes are dropped.
 
-**Widening.** A rebuilt root file with fewer than 5 valid entries is re-filtered against `widenScope(anchor, entries)`, the crawl's own rule. The scope's own file never widens.
+**Widening.** Only Auto can widen. A rebuilt root file with fewer than 5 valid entries is re-filtered against `widenScope(rule, entries)`, the crawl's own rule.
 
-**Accepted** when the file is verbatim with at least 1 entry, or rebuilt with at least 5 (`MIN_REBUILT_ENTRIES`). Otherwise the run crawls.
+**Accepted** when the file is verbatim with at least 1 entry, or rebuilt with at least 5 (`MIN_REBUILT_ENTRIES`). For This path, a rebuilt file with even 1 matching entry is useful because the user deliberately picked that folder. If no candidate qualifies, the run crawls.
 
 **Result.** `count` is the number of entries, `failed` is 0, `truncated` is `false` and `unread` is 0, because the file is read whole. `publishedUrl` is the file's URL after redirects, and `scope` is the scope it was limited to.
 

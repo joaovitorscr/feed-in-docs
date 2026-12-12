@@ -21,7 +21,7 @@ import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   InputGroup,
@@ -31,8 +31,10 @@ import {
 } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item";
 import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { MAX_SITEMAP_FILES, RUN_BUDGET_LABEL } from "@/lib/limits";
+import { isScopeMode, scopeRule, type ScopeMode } from "@/lib/scope";
 import { cn } from "@/lib/utils";
 
 /**
@@ -63,6 +65,29 @@ const EXAMPLES = [
   { label: "Tailwind CSS", url: "https://tailwindcss.com/docs" },
   { label: "AI SDK", url: "https://ai-sdk.dev/docs" },
 ];
+
+const SCOPE_LABELS = {
+  auto: "Auto",
+  path: "This path",
+  site: "Whole site",
+} satisfies Record<ScopeMode, string>;
+
+/** Auto starts at the suggested folder. Redirects and sparse sections can change it. */
+function scopeHint(input: string, mode: ScopeMode) {
+  if (mode === "site") return "Include pages anywhere on the same site, even outside the docs.";
+  const fallback =
+    mode === "path"
+      ? "Include only the page you enter and the pages below it."
+      : "Detect the docs section from your URL.";
+  if (!URL.canParse(input)) return fallback;
+  const url = new URL(input);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return fallback;
+  const { path } = scopeRule(url, mode);
+  if (mode === "auto") return `We’ll start with ${path} and adjust the scope if needed.`;
+  return path === "/"
+    ? "This is the site root, so all paths are included."
+    : `Only ${path} and the pages below it.`;
+}
 
 // The timer only reaches the first two steps, so both are true whether the site's own llms.txt
 // is used or the pages are crawled.
@@ -100,19 +125,21 @@ function formatElapsed(totalSeconds: number) {
  * stops its crawl before `maxDuration`, so a 504 means a deploy without it or with a lower cap.
  */
 function statusMessage(status: number) {
-  if (status === 413) return "This site's index is too large. Try a narrower URL.";
-  if (status === 504) return "This site took too long to crawl. Try a narrower URL.";
+  if (status === 413)
+    return "This index is too large. Choose This path and enter a smaller section’s URL.";
+  if (status === 504)
+    return "The crawl took too long. Choose This path and enter a smaller section’s URL.";
   return "Could not generate llms.txt. Try again in a moment.";
 }
 
 /** Pass `crawl` to skip the site's own llms.txt and read the pages instead. */
-async function requestLlmsTxt(url: string, crawl: boolean): Promise<Result> {
+async function requestLlmsTxt(url: string, crawl: boolean, scope: ScopeMode): Promise<Result> {
   let response: Response;
   try {
     response = await fetch("/api/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(crawl ? { url, crawl: true } : { url }),
+      body: JSON.stringify({ url, scope, crawl }),
     });
   } catch {
     throw new Error("Could not reach Feed in Docs. Check your connection and try again.");
@@ -151,6 +178,7 @@ export function Generator() {
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
+  const [scope, setScope] = useState<ScopeMode>("auto");
   const [crawlRequested, setCrawlRequested] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<CopyFeedback | null>(null);
   const copyTimer = useRef<number>(undefined);
@@ -162,7 +190,7 @@ export function Generator() {
     setCrawlRequested(crawl);
     setPhase("loading");
     try {
-      setResult(await requestLlmsTxt(url, crawl));
+      setResult(await requestLlmsTxt(url, crawl, scope));
       setPhase("result");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not generate llms.txt.");
@@ -217,9 +245,15 @@ export function Generator() {
           onCrawl={() => run(sourceUrl, true)}
         />
       ) : phase === "idle" ? (
-        <IdleStage defaultUrl={sourceUrl} error={error} onSubmit={generate} />
+        <IdleStage
+          defaultUrl={sourceUrl}
+          scope={scope}
+          onScopeChange={setScope}
+          error={error}
+          onSubmit={generate}
+        />
       ) : (
-        <LoadingStage url={sourceUrl} crawl={crawlRequested} />
+        <LoadingStage url={sourceUrl} scope={scope} crawl={crawlRequested} />
       )}
     </Card>
   );
@@ -227,18 +261,24 @@ export function Generator() {
 
 function IdleStage({
   defaultUrl,
+  scope,
+  onScopeChange,
   error,
   onSubmit,
 }: {
   defaultUrl: string;
+  scope: ScopeMode;
+  onScopeChange: (scope: ScopeMode) => void;
   error: string;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [previewUrl, setPreviewUrl] = useState(defaultUrl);
 
   function pickExample(example: string) {
     if (!inputRef.current) return;
     inputRef.current.value = example;
+    setPreviewUrl(example);
     inputRef.current.focus();
   }
 
@@ -250,14 +290,13 @@ function IdleStage({
           llms.txt out.
         </h1>
         <p className="max-w-xl type-body-lg text-muted-foreground">
-          Paste a documentation URL. We&apos;ll use the site&apos;s own llms.txt if it publishes
-          one, or crawl the site and collect the pages it can reach, and compose a concise index you
-          can paste straight into your agent&apos;s context.
+          Paste a documentation URL to get an index for your agent. We&apos;ll use the site&apos;s
+          own llms.txt or build one from the pages we find.
         </p>
       </div>
 
       <form onSubmit={onSubmit} className="w-full">
-        <FieldGroup>
+        <FieldGroup className="gap-4">
           <Field>
             <FieldLabel htmlFor="docs-url" className="sr-only">
               Documentation URL
@@ -271,6 +310,8 @@ function IdleStage({
                 required
                 placeholder="https://example.com/docs"
                 defaultValue={defaultUrl}
+                onChange={(event) => setPreviewUrl(event.currentTarget.value)}
+                onFocus={(event) => setPreviewUrl(event.currentTarget.value)}
                 autoComplete="url"
                 className="max-sm:pl-3"
               />
@@ -286,23 +327,51 @@ function IdleStage({
                 </InputGroupButton>
               </InputGroupAddon>
             </InputGroup>
-            <div className="flex flex-wrap items-center justify-center gap-2 text-muted-foreground">
-              <span>
-                No page cap, no account needed. Crawls stop after {RUN_BUDGET_LABEL}. Try:
-              </span>
-              {EXAMPLES.map((example) => (
-                <Button
-                  key={example.url}
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  onClick={() => pickExample(example.url)}
-                >
-                  {example.label}
-                </Button>
-              ))}
-            </div>
           </Field>
+          <Field className="gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <FieldTitle id="scope-label">Scope</FieldTitle>
+              <ToggleGroup
+                aria-labelledby="scope-label"
+                aria-describedby="scope-hint"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                className="max-w-full items-stretch"
+                value={[scope]}
+                onValueChange={([value]) => {
+                  if (isScopeMode(value)) onScopeChange(value);
+                }}
+              >
+                {Object.entries(SCOPE_LABELS).map(([value, label]) => (
+                  <ToggleGroupItem
+                    key={value}
+                    value={value}
+                    className="h-auto min-h-10 shrink wrap-anywhere whitespace-normal"
+                  >
+                    {label}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>
+            <FieldDescription id="scope-hint" className="text-center wrap-anywhere">
+              {scopeHint(previewUrl, scope)}
+            </FieldDescription>
+          </Field>
+          <div className="flex flex-wrap items-center justify-center gap-2 text-muted-foreground">
+            <span>No page cap, no account needed. Crawls stop after {RUN_BUDGET_LABEL}. Try:</span>
+            {EXAMPLES.map((example) => (
+              <Button
+                key={example.url}
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => pickExample(example.url)}
+              >
+                {example.label}
+              </Button>
+            ))}
+          </div>
         </FieldGroup>
       </form>
 
@@ -317,7 +386,7 @@ function IdleStage({
 }
 
 /** `crawl` is true for a request sent with `crawl: true`, which never checks for an llms.txt. */
-function LoadingStage({ url, crawl }: { url: string; crawl: boolean }) {
+function LoadingStage({ url, scope, crawl }: { url: string; scope: ScopeMode; crawl: boolean }) {
   const messages = crawl ? CRAWL_LOADING_MESSAGES : LOADING_MESSAGES;
   const elapsedRef = useRef<HTMLSpanElement>(null);
   const [step, setStep] = useState(0);
@@ -342,6 +411,7 @@ function LoadingStage({ url, crawl }: { url: string; crawl: boolean }) {
       <div className="flex min-w-0 flex-col gap-2 text-center">
         <h2 className="type-headline-lg wrap-anywhere">Indexing your docs</h2>
         <MiddleTruncate text={url} className="text-muted-foreground" />
+        <p>Scope · {SCOPE_LABELS[scope]}</p>
       </div>
 
       <ItemGroup className="gap-2">
@@ -432,28 +502,6 @@ function links(count: number) {
   return `${numberFormat.format(count)} ${count === 1 ? "link" : "links"}`;
 }
 
-/**
- * Where a published result came from: the site's llms.txt, and the folder it was limited to.
- * A scope of `/` names the host instead, since "limited to /" says nothing.
- */
-function PublishedSource({ result }: { result: Result & { publishedUrl: string } }) {
-  const limit = result.scope === "/" ? new URL(result.publishedUrl).host : result.scope;
-  return (
-    <p className="max-w-full wrap-anywhere text-muted-foreground">
-      From the site&apos;s{" "}
-      <a
-        href={result.publishedUrl}
-        target="_blank"
-        rel="noreferrer"
-        className="underline underline-offset-3 hover:text-foreground"
-      >
-        llms.txt
-      </a>
-      {result.filtered && `, limited to ${limit}`}
-    </p>
-  );
-}
-
 /** What a crawl that hit the time limit left out, and how to get the rest. */
 function TruncatedNotice({ result }: { result: Result }) {
   const unread = `${result.unreadIsLowerBound ? "at least " : ""}${numberFormat.format(result.unread)}`;
@@ -470,7 +518,8 @@ function TruncatedNotice({ result }: { result: Result }) {
         {result.unread > 0
           ? `, ${unread} more found but not read.`
           : ", and the sitemaps weren't fully read."}{" "}
-        Try a narrower URL, like one docs section, for the full list.
+        {result.timedOut &&
+          "For a smaller index, choose This path and enter a specific section’s URL."}
       </AlertDescription>
     </Alert>
   );
@@ -576,9 +625,17 @@ function ResultStage({
             </CountBadge>
           )}
         </div>
+        <p className="max-w-full wrap-anywhere text-muted-foreground">
+          Scope · {result.scope === "/" ? "Whole site" : <code>{result.scope}</code>}
+        </p>
         {publishedUrl ? (
           <>
-            <PublishedSource result={{ ...result, publishedUrl }} />
+            <MiddleTruncate
+              text={publishedUrl}
+              prefix={result.filtered ? "Filtered from" : "From"}
+              href={publishedUrl}
+              className="text-muted-foreground"
+            />
             <Button type="button" variant="secondary" size="sm" onClick={onCrawl}>
               <ScanText data-icon="inline-start" />
               Generate from the pages instead

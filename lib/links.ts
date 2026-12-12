@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { BlobPreconditionFailedError, get, put } from "@vercel/blob";
 
 import { generateLlmsTxt } from "@/lib/generate";
+import type { ScopeMode } from "@/lib/scope";
 
 const ID_PATTERN = /^[a-f0-9]{16}$/;
 
@@ -18,8 +19,10 @@ function recordPath(id: string) {
 
 /** What a saved link was made from, kept next to its text so a refresh can rerun it. */
 export type LinkRecord = {
-  /** The URL as typed, which is also what the ID hashes. */
+  /** The submitted URL before redirects, without query or fragment. */
   source: string;
+  /** Older records used automatic scope. */
+  scope?: ScopeMode;
   /** What was asked for: `"crawl"` when the request sent `crawl: true`, `"auto"` otherwise. */
   request: "auto" | "crawl";
   mode: "published" | "crawled";
@@ -39,6 +42,7 @@ export type LinkRecord = {
 type GenerateResult = Awaited<ReturnType<typeof generateLlmsTxt>>;
 
 type SaveOptions = {
+  scope: ScopeMode;
   /** The run's budget. The POST route uses `generateLlmsTxt`'s default. */
   budgetMs?: number;
   /** Makes the signal for both writes. Called when the run ends, so a long run can't eat into it. */
@@ -53,7 +57,7 @@ type SaveOptions = {
 
 /**
  * Generates the index for `input`, checks its size, then saves the text under an ID derived from
- * its source and writes its record. The POST route and the background refresh both use it.
+ * its source and scope choice and writes its record. The POST route and the background refresh both use it.
  *
  * - `rejected` with reason `too-large` when the response would pass Vercel's limit. Without
  *   `reject` and `ifMatch`, that's the only rejection.
@@ -68,10 +72,10 @@ type SaveOptions = {
 export async function generateAndSave(
   input: string,
   request: LinkRecord["request"],
-  { budgetMs, storage, reject, ifMatch, fail }: SaveOptions,
+  { scope, budgetMs, storage, reject, ifMatch, fail }: SaveOptions,
 ) {
   if (fail === "run") throw new Error("LINK_REFRESH_TEST_FAIL=run");
-  const result = await generateLlmsTxt(input, { budgetMs, crawl: request === "crawl" });
+  const result = await generateLlmsTxt(input, { budgetMs, crawl: request === "crawl", scope });
   const generatedAt = new Date().toISOString();
   const { text, source, ...response } = result;
   // Measured on the response body, where JSON escaping makes the text longer.
@@ -82,7 +86,9 @@ export async function generateAndSave(
   if (reason) return { status: "rejected", reason } as const;
 
   const signal = storage();
-  const id = createHash("sha256").update(source).digest("hex").slice(0, 16);
+  // Keep existing links for Auto. Explicit scopes must never replace each other's files.
+  const key = scope === "auto" ? source : `${scope}\n${source}`;
+  const id = createHash("sha256").update(key).digest("hex").slice(0, 16);
   let textEtag: string;
   try {
     ({ etag: textEtag } = await put(textPath(id), text, {
@@ -104,6 +110,7 @@ export async function generateAndSave(
   }
   const record: LinkRecord = {
     source,
+    scope,
     request,
     mode: result.mode,
     filtered: result.filtered,

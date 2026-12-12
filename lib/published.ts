@@ -1,9 +1,9 @@
 // How a site's own llms.txt becomes the result, before any crawl. docs/internals/crawler.md
 // describes these rules in prose; keep the two in sync. Fetching lives in lib/generate.ts.
 
-import { inScope, scopePath, widenScope } from "@/lib/scope";
+import { inScope, type ScopeRule, widenScope } from "./scope.ts";
 
-/** A rebuilt file is used only when at least this many of its entries survive the scope. */
+/** A small match can be accidental unless the user explicitly chose that path. */
 export const MIN_REBUILT_ENTRIES = 5;
 
 /**
@@ -101,18 +101,20 @@ export function limitLlmsTxt(parsed: ParsedLlmsTxt, fileUrl: URL, scope: string)
 }
 
 /**
- * What a published file at `fileUrl` gives for a run anchored on `anchor`, or null when it isn't
- * used and the run crawls. A file used as-is has `filtered: false` and needs at least 1 entry; a
- * rebuilt one needs MIN_REBUILT_ENTRIES. Only the root file (`root`) may widen a sparse scope,
- * by the same rule as the crawl.
+ * What the site's file gives for this scope, or null to try the next file or crawl.
+ * Only the root file may widen a sparse automatic scope, by the same rule as the crawl.
  */
-export function publishedLlmsTxt(body: string, fileUrl: URL, anchor: URL, root: boolean) {
+export function publishedLlmsTxt(body: string, fileUrl: URL, rule: ScopeRule) {
   const parsed = parseLlmsTxt(body);
   if (!parsed) return null;
-  let scope = scopePath(anchor);
+  let scope = rule.path;
   let limited = limitLlmsTxt(parsed, fileUrl, scope);
-  if (root && !limited.verbatim && limited.count < MIN_REBUILT_ENTRIES) {
-    const wider = widenScope(anchor, limited.count);
+  if (
+    fileUrl.pathname === "/llms.txt" &&
+    !limited.verbatim &&
+    limited.count < MIN_REBUILT_ENTRIES
+  ) {
+    const wider = widenScope(rule, limited.count);
     if (wider !== scope) {
       scope = wider;
       limited = limitLlmsTxt(parsed, fileUrl, scope);
@@ -120,7 +122,7 @@ export function publishedLlmsTxt(body: string, fileUrl: URL, anchor: URL, root: 
   }
   if (limited.verbatim && limited.count >= 1)
     return { text: parsed.text, count: limited.count, filtered: false, scope };
-  if (!limited.verbatim && limited.count >= MIN_REBUILT_ENTRIES)
+  if (!limited.verbatim && limited.count >= (rule.mode === "path" ? 1 : MIN_REBUILT_ENTRIES))
     return { text: limited.text, count: limited.count, filtered: true, scope };
   return null;
 }
