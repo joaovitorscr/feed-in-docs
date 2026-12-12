@@ -165,6 +165,14 @@ A crawled index is grouped into `## ` sections by the site's folders, after the 
 - `assertPublicUrl` runs on every hop, including a start-page redirect to another origin. It rejects anything but HTTP and HTTPS, credentials, explicit ports, `localhost`, `.local`, and hosts that resolve to private or reserved addresses.
 - A page that fails after the start page is counted in `failed` and skipped. A page the run deadline stopped is counted in `unread` instead.
 
+## Progress and cancellation
+
+The route streams newline-delimited JSON for clients accepting `application/x-ndjson`. After request validation it sends a `progress` object for each stage and finishes with either `result` or `error`. Ordinary JSON callers retain the same response format and HTTP status codes.
+
+Stages are `starting`, `checking` (when looking for a published file), `sitemaps`, `pages`, `composing` and `saving`. Published files skip the crawl stages. Page updates arrive at most four times a second plus one final update. `read` counts parsed pages accepted at fetch time including the starting page. `pending` includes queued and in-flight work, and `failed` counts individual fetch failures. The final count reflects deduplication and version filtering.
+
+Cancel and unmount abort the client request. The route combines request disconnects and stream cancellation, and opts into [Vercel request cancellation](https://vercel.com/docs/functions/functions-api-reference) for this route. Cancelling a crawl aborts its fetches and exits before saving. A run deadline still returns partial results. The UI stops offering cancellation at `saving` because a write that reached storage cannot be undone.
+
 ## Deadlines
 
 The budgets live in `lib/limits.ts`. `app/api/generate/route.ts` exports `maxDuration = 300` as a literal, because Next reads it statically. `RUN_BUDGET_MS + SAVE_BUDGET_MS` (240 s + 20 s) must stay at least 5 s under it, so the route answers before the platform's own timeout returns a 504.
@@ -174,7 +182,7 @@ The budgets live in `lib/limits.ts`. `app/api/generate/route.ts` exports `maxDur
   - No hop starts after the deadline, and the pool starts no new page.
   - The two timeouts give different errors. A fetch stopped by its own 8 seconds throws a `TimeoutError` and counts in `failed`. A fetch stopped by the deadline throws the deadline's `DeadlineError`, and `crawl` counts it in `unread`.
   - If the deadline stops the start page itself, the run fails with "This website took too long to respond."
-- **Storage deadline.** `AbortSignal.timeout(SAVE_BUDGET_MS)`, made once when the crawl returns. Every Blob call in the request takes it: the text `put`, then the record `put` (see `links.md`). If the text `put` times out, `generateAndSave` returns `id: null`, and the response has `link: null`. If only the record `put` does, the response keeps its link.
+- **Storage deadline.** `AbortSignal.timeout(SAVE_BUDGET_MS)`, made once when the crawl returns. The caller signal and this deadline cover the version check, record read and both writes (see `links.md`). If the text `put` times out, `generateAndSave` returns `id: null`, and the response has `link: null`. If only the record `put` does, the response keeps its link.
 - **Background refresh.** A refresh (`lib/refresh.ts`) runs the same crawl in a read's `after()`, with a 220 s run budget and its own storage budgets. See Refresh in `links.md`.
 
 ## Response
