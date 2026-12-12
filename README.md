@@ -42,7 +42,11 @@ The graphic above is the whole idea. On one side of the line is the site as a pe
 
 ## Output
 
-Copy the link, copy the text, or download it as `llms.txt`:
+The preview estimates the number of tokens in the text, including links and Markdown. It uses roughly one token per four UTF-8 bytes. Actual counts depend on the model and language.
+
+If the file has multiple `##` sections, choose the ones you need. **Copy text** and **Download** use the preview, including the title and summary. The saved link always serves the full index for your scope. Choose **Select all** to restore the original text and copy the link.
+
+Here’s an example of the downloaded `llms.txt`.
 
 ```markdown
 # Acme
@@ -157,6 +161,6 @@ pnpm build
 pnpm check:react-doctor
 ```
 
-CI and the pre-push hook run `lint`, `test` (crawler and lint rules), `format:check`, `typecheck` and `check:react-doctor`.
+CI and the pre-push hook run `lint`, `test` (crawler, section selection and lint rules), `format:check`, `typecheck` and `check:react-doctor`.
 
 The crawler and the `llms.txt` writer are in `lib/generate.ts`, its scope rules are in `lib/scope.ts`, and link storage is in `lib/links.ts`. `docs/internals/crawler.md` describes the crawler's rules in full, and `docs/internals/links.md` describes how links are saved. The landing page and its metadata are in `app/page.tsx`, the 404 page is `app/not-found.tsx`, and the interactive tool is `components/generator.tsx`. `app/api/generate/route.ts` is the endpoint, and `app/l/[id]/llms.txt/route.ts` serves saved files.

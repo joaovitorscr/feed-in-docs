@@ -156,6 +156,12 @@ A crawled index is grouped into `## ` sections by the site's folders, after the 
 - **No `## Optional`.** Nothing is marked as skippable. That's the site author's call, in a published file.
 - **Published files** keep their own sections: verbatim, or rebuilt with their own H2s (see Published files). They're never regrouped.
 
+### Selecting sections for export
+
+The browser indexes `##` headings outside fenced code blocks in the returned Markdown (`lib/selection.ts`). Headings are identified by source offset so duplicate titles can be selected independently. When there are at least two sections, the preview, clipboard and download keep the preamble and the selected slices in source order. Clearing every section disables export. Selecting all restores the original string byte for byte.
+
+Estimates use the UTF-8 byte length divided by four, rounded up. The total includes the preamble and uses the exact preview text. The page count still describes the entire run. Selections never change the API response, saved file or refresh. Copy link is available only for the full selection when a link exists.
+
 ## Limits
 
 - 8 requests at a time and 8 seconds per request.
