@@ -3,7 +3,15 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { MAX_SITEMAP_FILES, RUN_BUDGET_MS } from "@/lib/limits";
 import { entryInScope, publishedLlmsTxt } from "@/lib/published";
-import { inScope, pageKey, scopePath, versionFilter, widenScope } from "@/lib/scope";
+import {
+  inScope,
+  pageKey,
+  scopeRule,
+  type ScopeMode,
+  type ScopeRule,
+  versionFilter,
+  widenScope,
+} from "@/lib/scope";
 import {
   cleanTitle,
   entryDescriptions,
@@ -418,26 +426,25 @@ function keepTooLarge(error: unknown) {
   throw error;
 }
 
-// The site's own llms.txt for the docs at `anchor`, limited to the scope, or null when there's
-// none worth using. The scope's file and the root file are fetched at once; the scope's file
-// wins when it's used, and one that redirects to `/llms.txt` counts as the root file.
-async function readPublished(anchor: URL, deadline: AbortSignal) {
-  const scope = scopePath(anchor);
-  const candidates = [
-    ...(scope === "/" ? [] : [new URL(`${scope}llms.txt`, anchor)]),
-    new URL("/llms.txt", anchor),
-  ];
+// Prefer the selected folder's index. A deeper path can also use its docs section's file
+// or the site-wide file, both filtered to the same selection.
+async function readPublished(anchor: URL, rule: ScopeRule, deadline: AbortSignal) {
+  const folders = new Set([rule.path]);
+  if (rule.mode === "path") {
+    const section = scopeRule(anchor, "auto").path;
+    if (rule.path.startsWith(section)) folders.add(section);
+  }
+  folders.add("/");
   const files = await Promise.all(
-    candidates.map((url) => fetchText(url, anchor.origin, deadline, "llms").catch(() => null)),
+    Array.from(folders, (folder) => {
+      const url = new URL(anchor.origin);
+      url.pathname = `${folder}llms.txt`;
+      return fetchText(url, anchor.origin, deadline, "llms").catch(() => null);
+    }),
   );
   for (const file of files) {
     if (!file) continue;
-    const published = publishedLlmsTxt(
-      file.text,
-      file.url,
-      anchor,
-      file.url.pathname === "/llms.txt",
-    );
+    const published = publishedLlmsTxt(file.text, file.url, rule);
     if (published) return { ...published, publishedUrl: file.url.href };
   }
   return null;
@@ -452,18 +459,31 @@ async function readPublished(anchor: URL, deadline: AbortSignal) {
  */
 export async function generateLlmsTxt(
   input: string,
-  { budgetMs = RUN_BUDGET_MS, crawl = false } = {},
+  {
+    budgetMs = RUN_BUDGET_MS,
+    crawl = false,
+    scope = "auto",
+  }: {
+    budgetMs?: number;
+    crawl?: boolean;
+    scope?: ScopeMode;
+  } = {},
 ) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new DeadlineError()), budgetMs);
   try {
-    return await crawlSite(input, controller.signal, crawl);
+    return await crawlSite(input, controller.signal, crawl, scope);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function crawlSite(input: string, deadline: AbortSignal, crawlOnly: boolean) {
+async function crawlSite(
+  input: string,
+  deadline: AbortSignal,
+  crawlOnly: boolean,
+  scope: ScopeMode,
+) {
   let start: URL;
   try {
     start = new URL(input);
@@ -484,13 +504,13 @@ async function crawlSite(input: string, deadline: AbortSignal, crawlOnly: boolea
   const [startResult, typedSitemap] = crawlOnly
     ? await Promise.all([fetchText(start, null, deadline), sitemapPages(start, deadline)])
     : [await fetchText(start, null, deadline).catch(keepTooLarge), null];
-  // The run is anchored on where the start page landed: its origin is the crawl origin,
-  // and its path picks the scope. `source` stays the typed URL so saved links keep their ID.
+  // Only the start page can change the crawl origin.
   const anchor = new URL(startResult.url);
   anchor.hash = "";
   anchor.search = "";
+  const rule = scopeRule(start, scope, anchor);
   if (!crawlOnly) {
-    const published = await readPublished(anchor, deadline);
+    const published = await readPublished(anchor, rule, deadline);
     if (published) {
       // A published file is read whole, so nothing is left unread.
       return {
@@ -523,11 +543,13 @@ async function crawlSite(input: string, deadline: AbortSignal, crawlOnly: boolea
     ? null
     : parsePage(startResult.text, startResult.url);
   const candidates = [...new Set([...sitemap, ...(startPage?.links ?? [])])];
-  const narrow = scopePath(anchor);
-  const found = new Set(
-    [anchor.href, ...candidates].filter((href) => inScope(new URL(href), narrow)),
-  );
-  const prefix = widenScope(anchor, found.size);
+  let prefix = rule.path;
+  if (rule.widenable) {
+    const found = new Set(
+      [anchor.href, ...candidates].filter((href) => inScope(new URL(href), rule.path)),
+    );
+    prefix = widenScope(rule, found.size);
+  }
 
   // The start page is already read, under both the typed URL and the one it landed on.
   const startHrefs = new Set([start.href, anchor.href]);

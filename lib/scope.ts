@@ -1,6 +1,12 @@
 // How the crawler decides which part of a site belongs to the docs the user asked for.
 // docs/internals/crawler.md describes these rules in prose; keep the two in sync.
 
+export type ScopeMode = "auto" | "path" | "site";
+
+export function isScopeMode(value: unknown): value is ScopeMode {
+  return value === "auto" || value === "path" || value === "site";
+}
+
 /** Fewer distinct in-scope URLs than this lets a trailing-slash scope widen once. */
 export const MIN_SCOPE_URLS = 5;
 
@@ -16,36 +22,42 @@ export function isReleaseChannel(segment: string) {
   return /^(latest|stable|next|canary|nightly|dev|unreleased)$/.test(segment);
 }
 
-function scopeRule(url: URL) {
-  const segments = url.pathname.split("/").filter(Boolean);
+/** Preview with the submitted URL. Once the start page loads, pass its final URL as the anchor. */
+export function scopeRule(start: URL, mode: ScopeMode, anchor = start) {
+  if (mode === "site") return { mode, path: "/", widenable: false };
+  if (mode === "path") {
+    // A folder that redirects to its own introduction still covers the whole folder.
+    const folder = start.pathname.replace(/\/index\.html$/, "/");
+    const path = folder.endsWith("/") ? folder : `${folder}/`;
+    if (!inScope(anchor, path)) {
+      throw new Error(
+        "This URL redirects outside the selected path. Use the destination URL or choose Auto.",
+      );
+    }
+    return { mode, path, widenable: false };
+  }
+  const { pathname } = anchor;
+  const segments = pathname.split("/").filter(Boolean);
   const docsIndex = segments.findIndex((segment) =>
     ["docs", "documentation"].includes(segment.toLowerCase()),
   );
   if (docsIndex !== -1) {
     const end = isNumericVersion(segments[docsIndex + 1] ?? "") ? docsIndex + 2 : docsIndex + 1;
-    return { path: `/${segments.slice(0, end).join("/")}/`, widenable: false };
+    return { mode, path: `/${segments.slice(0, end).join("/")}/`, widenable: false };
   }
-  if (url.pathname.endsWith("/")) return { path: url.pathname, widenable: true };
-  return { path: url.pathname.slice(0, url.pathname.lastIndexOf("/") + 1), widenable: false };
+  if (pathname.endsWith("/")) return { mode, path: pathname, widenable: true };
+  return { mode, path: pathname.slice(0, pathname.lastIndexOf("/") + 1), widenable: false };
 }
 
-/**
- * The folder a crawl starting at `url` stays inside, always ending in `/`.
- * `/en/docs/guides/intro` → `/en/docs/`, `/docs/3.8.1/installation` → `/docs/3.8.1/`,
- * `/guide/intro` → `/guide/`, `/3/library/` → `/3/library/`.
- */
-export function scopePath(url: URL) {
-  return scopeRule(url).path;
-}
+export type ScopeRule = ReturnType<typeof scopeRule>;
 
 /**
  * The scope after the start page and sitemap are read, given how many distinct
- * same-origin URLs fell inside `scopePath(url)`. Only a trailing-slash path with no
+ * same-origin URLs fell inside the initial scope. Only an automatic trailing-slash path with no
  * docs segment widens, once, to its parent folder, and never to `/` or across a
  * version or release-channel segment: `/en/getting-started/` with 1 URL → `/en/`.
  */
-export function widenScope(url: URL, inScopeCount: number) {
-  const { path, widenable } = scopeRule(url);
+export function widenScope({ path, widenable }: ScopeRule, inScopeCount: number) {
   if (!widenable || inScopeCount >= MIN_SCOPE_URLS) return path;
   const segments = path.split("/").filter(Boolean);
   const dropped = segments.at(-1);

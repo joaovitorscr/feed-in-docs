@@ -62,11 +62,11 @@ const EXAMPLE = `# Acme
 const STEPS = [
   {
     title: "Paste a docs URL",
-    body: "The crawler stays on that site and inside one section, so /en/docs/guides/intro covers /en/docs/.",
+    body: "Auto detects the docs section. Choose This path to keep just one folder, or Whole site to include pages outside the docs.",
   },
   {
     title: "We read the site",
-    body: "If the site publishes its own llms.txt, we use that file, limited to your section. Otherwise we crawl: we read /sitemap.xml and any nested sitemaps, then follow links from each page. A site with no sitemap still works through links alone.",
+    body: "We use the site’s own llms.txt when it fits your scope. Otherwise we read its sitemaps and follow links from each page. A site with no sitemap still works through links alone.",
   },
   {
     title: "Take your llms.txt",
@@ -79,7 +79,7 @@ const LINK_CLASS = "underline underline-offset-3 hover:text-foreground";
 const QUESTIONS = [
   {
     question: "Is Feed in Docs free?",
-    answer: `Yes. There's no account and no page cap. A crawl stops after ${RUN_BUDGET_LABEL}, lists the pages it read by then, and says how many more it found. For the full list of a very large site, try a narrower URL, like one docs section.`,
+    answer: `Yes. There's no account and no page cap. A crawl stops after ${RUN_BUDGET_LABEL}, lists the pages it read by then, and says how many more it found. For a large site, choose This path and enter one section’s URL, like /docs/api/.`,
   },
   {
     question: "What's in the file?",
@@ -99,7 +99,7 @@ const QUESTIONS = [
   {
     question: "Who can see a saved link?",
     answer:
-      "Anyone who has the link. We mark saved files noindex, so search engines leave them out. Generating the same docs again refreshes the file at the same link.",
+      "Anyone who has the link. We mark saved files noindex, so search engines leave them out. Each scope has its own link. Generating the same URL with the same scope refreshes that link.",
   },
   {
     question: "Is there an API?",

@@ -119,6 +119,7 @@ export async function checkLink(id: string, servedEtag: string, requestStart: nu
   try {
     if (budgetMs <= 0) throw new Error("No time left for the run");
     const outcome = await generateAndSave(record.source, record.request, {
+      scope: record.scope ?? "auto",
       budgetMs,
       storage: () => AbortSignal.any([deadline, AbortSignal.timeout(SAVE_BUDGET_MS)]),
       reject: (result) => {

@@ -10,6 +10,8 @@ export function GET() {
 
 To generate an index without the web app, send a POST request to ${SITE_URL}/api/generate with the JSON body \`{ "url": "https://example.com/docs" }\`. The result lists links and one-line descriptions, not page content.
 
+The default scope is \`"auto"\` for the detected docs section. Add \`"scope": "path"\` to include only the URL and its descendants, or \`"scope": "site"\` to include other sections on the same site.
+
 ## Docs
 
 - [Web app](${SITE_URL}): Paste a documentation URL and copy, link to, or download the generated llms.txt.

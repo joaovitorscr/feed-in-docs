@@ -6,7 +6,7 @@
 
 ## IDs
 
-The ID is the first 16 hex characters of the SHA-256 of `source`, the URL as typed, before any redirect. Generating the same URL again overwrites the same link. The ID can't be reversed, so the record below is the only place the source is kept.
+The ID is the first 16 hex characters of a SHA-256 digest. Auto hashes `source` alone to preserve existing IDs. This path and Whole site hash the scope choice, a newline and `source`, in that order. Each scope gets its own link even when two choices currently resolve to the same folder. Switching between the site's file and a forced crawl still updates the same link within a scope.
 
 ## Blobs
 
@@ -24,6 +24,7 @@ The record is a separate blob, not a JSON envelope around the text, so a read st
 ```json
 {
   "source": "https://nextjs.org/docs",
+  "scope": "auto",
   "request": "auto",
   "mode": "published",
   "filtered": false,
@@ -35,7 +36,8 @@ The record is a separate blob, not a JSON envelope around the text, so a read st
 }
 ```
 
-- **`source`** is the URL as typed, the one the ID hashes.
+- **`source`** is the submitted URL before redirects, without the query and fragment.
+- **`scope`** is the requested choice (`"auto"`, `"path"` or `"site"`). Older records omit this field and refresh as Auto.
 - **`request`** is what was asked for: `"crawl"` when the POST sent `crawl: true`, `"auto"` otherwise. A rerun with the same `source` and `request` repeats the request, so a choice to crawl is never undone.
 - **`mode`**, **`filtered`**, **`count`** and **`truncated`** are copied from the generate result.
 - **`generatedAt`** is when the run finished, just before the text `put`.
@@ -46,7 +48,7 @@ The record is a separate blob, not a JSON envelope around the text, so a read st
 - **`refreshStartedAt`** is set by a refresh's lock, and cleared when the refresh is accepted. A submit writes no `refreshStartedAt`.
 - **`refreshFailures`** counts refresh attempts since the last good copy. A submit and an accepted refresh write `0`. Records saved before refresh existed lack it, which counts as `0`.
 
-`scope` and `publishedUrl` are left out. A refresh reruns from `source` and `request` and gets them again.
+The effective folder (the API response's `scope`) and `publishedUrl` are derived anew on refresh.
 
 ## Serving
 
@@ -59,7 +61,7 @@ Responses carry `Cache-Control: public, max-age=60, s-maxage=60`, so the route o
 
 ## Links without a record
 
-Links saved before records existed have only the text. They serve exactly as before, with `Last-Modified` added, and refresh only when the same URL is submitted again.
+Links saved before records existed have only the text. They serve exactly as before, with `Last-Modified` added, and refresh only when the same URL is submitted again with Auto.
 
 ## Refresh
 
@@ -106,7 +108,7 @@ The route exports `maxDuration = 300` as a literal, the same as the POST route, 
    - `refreshStartedAt` is within the backoff (`backoff`);
    - `refreshFailures` is 3 or more (`stopped`).
 2. **Lock and count the attempt.** Write the record with `refreshStartedAt: now` and `refreshFailures + 1`, with `ifMatch` set to the record's ETag (strong, with `W/` stripped). A lost race gets a 412 and stops (`lost-lock`). Only the winner logs `refresh-start {id}` and keeps the new record ETag, `lockEtag`. A refresh killed by `maxDuration` or out of memory has already counted itself.
-3. **Rerun** `source` with the same `request`, so a choice to crawl is never undone.
+3. **Rerun** `source` with the saved `request` and `scope` so the refresh targets the same link and respects both choices.
 4. **Accept** the new copy only if the run succeeded, fits the response-size limit, isn't newly truncated (`truncated` when the old copy wasn't), and has a `count` at least half the old one.
 5. **On accept**, write the text with `ifMatch: record.textEtag`. A 412 means a submit replaced the text first, so stop (`rejected text-changed`). Then write the record with `ifMatch: lockEtag`: the new `textEtag` and `generatedAt`, no `refreshStartedAt`, and `refreshFailures: 0`. If only that record write fails, the record keeps the lock's count and backoff. Blob ETags are content hashes, so what follows depends on the text:
    - **The text changed.** The record's `textEtag` no longer matches, and step 1 skips the link with `record-mismatch` until the next submit.
@@ -133,4 +135,4 @@ The three phases add up to at most `RUN_BUDGET_MS + SAVE_BUDGET_MS` (260 s), the
 
 ### Load on other sites
 
-IDs can be computed from a known docs URL, so anyone can trigger a check. It's bounded: at most one refresh per link per 24 h, none after 3 failures, and only for links still being read after their limit.
+IDs can be computed from a known docs URL and scope choice, so anyone can trigger a check. It's bounded: at most one refresh per link per 24 h, none after 3 failures, and only for links still being read after their limit.
