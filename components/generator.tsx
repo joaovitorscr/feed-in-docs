@@ -657,6 +657,74 @@ function SectionPicker({
   );
 }
 
+function ResultSummary({
+  result,
+  sourceUrl,
+  tokens,
+  onCrawl,
+}: {
+  result: Result;
+  sourceUrl: string;
+  tokens: number;
+  onCrawl: () => void;
+}) {
+  const publishedUrl = result.mode === "published" ? result.publishedUrl : null;
+  return (
+    <div className="flex min-w-0 flex-col items-center gap-3 text-center">
+      <h2 className="type-headline-lg wrap-anywhere">Your llms.txt is ready</h2>
+      <div className="flex flex-wrap justify-center gap-2">
+        {publishedUrl ? (
+          <CountBadge variant="brand" hint="Links listed in the site's own llms.txt.">
+            {links(result.count)}
+          </CountBadge>
+        ) : (
+          <CountBadge variant="brand" hint="Pages we read and listed in this llms.txt.">
+            {pages(result.count)} indexed
+          </CountBadge>
+        )}
+        <CountBadge
+          variant="secondary"
+          hint="Estimated size of the preview, including links. We approximate one token per four UTF-8 bytes. Counts vary by model and language."
+        >
+          {tokenLabel(tokens)}
+        </CountBadge>
+        {result.failed > 0 && (
+          <CountBadge
+            variant="secondary"
+            hint="Pages we found but couldn't read, so they're not in this llms.txt. They may be broken, blocked, too large, or too slow to load."
+          >
+            {numberFormat.format(result.failed)} unreadable
+          </CountBadge>
+        )}
+      </div>
+      <p className="max-w-full wrap-anywhere text-muted-foreground">
+        Scope · {result.scope === "/" ? "Whole site" : <code>{result.scope}</code>}
+      </p>
+      {publishedUrl ? (
+        <>
+          <MiddleTruncate
+            text={publishedUrl}
+            prefix={result.filtered ? "Filtered from" : "From"}
+            href={publishedUrl}
+            className="text-muted-foreground"
+          />
+          <Button type="button" variant="secondary" size="sm" onClick={onCrawl}>
+            <ScanText data-icon="inline-start" />
+            Generate from the pages instead
+          </Button>
+        </>
+      ) : (
+        <MiddleTruncate
+          text={sourceUrl}
+          prefix="Indexed from"
+          href={sourceUrl}
+          className="text-muted-foreground"
+        />
+      )}
+    </div>
+  );
+}
+
 function ResultStage({
   result,
   sourceUrl,
@@ -669,7 +737,6 @@ function ResultStage({
   /** Resends the URL with `crawl: true`. Offered only on a published result. */
   onCrawl: () => void;
 }) {
-  const publishedUrl = result.mode === "published" ? result.publishedUrl : null;
   const sections = useMemo(() => indexSections(result.text), [result.text]);
   const [excluded, setExcluded] = useState(() => new Set<number>());
   const text = useMemo(
@@ -708,58 +775,7 @@ function ResultStage({
       aria-label="Generated llms.txt"
       className="flex w-full flex-col gap-6 motion-safe:rise"
     >
-      <div className="flex min-w-0 flex-col items-center gap-3 text-center">
-        <h2 className="type-headline-lg wrap-anywhere">Your llms.txt is ready</h2>
-        <div className="flex flex-wrap justify-center gap-2">
-          {publishedUrl ? (
-            <CountBadge variant="brand" hint="Links listed in the site's own llms.txt.">
-              {links(result.count)}
-            </CountBadge>
-          ) : (
-            <CountBadge variant="brand" hint="Pages we read and listed in this llms.txt.">
-              {pages(result.count)} indexed
-            </CountBadge>
-          )}
-          <CountBadge
-            variant="secondary"
-            hint="Estimated size of the preview, including links. We approximate one token per four UTF-8 bytes. Counts vary by model and language."
-          >
-            {tokenLabel(tokens)}
-          </CountBadge>
-          {result.failed > 0 && (
-            <CountBadge
-              variant="secondary"
-              hint="Pages we found but couldn't read, so they're not in this llms.txt. They may be broken, blocked, too large, or too slow to load."
-            >
-              {numberFormat.format(result.failed)} unreadable
-            </CountBadge>
-          )}
-        </div>
-        <p className="max-w-full wrap-anywhere text-muted-foreground">
-          Scope · {result.scope === "/" ? "Whole site" : <code>{result.scope}</code>}
-        </p>
-        {publishedUrl ? (
-          <>
-            <MiddleTruncate
-              text={publishedUrl}
-              prefix={result.filtered ? "Filtered from" : "From"}
-              href={publishedUrl}
-              className="text-muted-foreground"
-            />
-            <Button type="button" variant="secondary" size="sm" onClick={onCrawl}>
-              <ScanText data-icon="inline-start" />
-              Generate from the pages instead
-            </Button>
-          </>
-        ) : (
-          <MiddleTruncate
-            text={sourceUrl}
-            prefix="Indexed from"
-            href={sourceUrl}
-            className="text-muted-foreground"
-          />
-        )}
-      </div>
+      <ResultSummary result={result} sourceUrl={sourceUrl} tokens={tokens} onCrawl={onCrawl} />
 
       {result.truncated && <TruncatedNotice result={result} />}
 

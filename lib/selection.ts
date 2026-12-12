@@ -9,14 +9,14 @@ export function estimateTokens(text: string) {
 export function indexSections(text: string) {
   const headings: { start: number; title: string }[] = [];
   let fence = "";
-  for (const match of text.matchAll(/^ {0,3}(##[ \t]+.*|`{3,}.*|~{3,}.*)$/gm)) {
-    const line = match[1];
+  for (const match of text.matchAll(/^ {0,3}(##[ \t]+.*|(`{3,}|~{3,}).*)$/gm)) {
+    const [, line, marker] = match;
     if (fence) {
       if (line.startsWith(fence) && /^(`+|~+)\s*$/.test(line)) fence = "";
-    } else if (line.startsWith("##")) {
-      headings.push({ start: match.index, title: line.slice(2).trim() || "Untitled" });
+    } else if (marker) {
+      fence = marker;
     } else {
-      fence = line.match(/^(`+|~+)/)![0];
+      headings.push({ start: match.index, title: line.slice(2).trim() || "Untitled" });
     }
   }
   return headings.map(({ start, title }, index) => {
