@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -20,8 +20,18 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { badgeVariants } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
-import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldTitle,
+  FieldLegend,
+  FieldSet,
+  FieldContent,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   InputGroup,
@@ -34,6 +44,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { MAX_SITEMAP_FILES, RUN_BUDGET_LABEL } from "@/lib/limits";
 import { PROGRESS_TYPE, readProgress, type Progress, type ReportProgress } from "@/lib/progress";
 import { isScopeMode, scopeRule, type ScopeMode } from "@/lib/scope";
+import { estimateTokens, indexSections, selectedText } from "@/lib/selection";
 import { cn } from "@/lib/utils";
 
 /**
@@ -189,8 +200,6 @@ export function Generator() {
   const [scope, setScope] = useState<ScopeMode>("auto");
   const [progress, setProgress] = useState<Progress>({ stage: "starting" });
   const active = useRef<AbortController | null>(null);
-  const [copyFeedback, setCopyFeedback] = useState<CopyFeedback | null>(null);
-  const copyTimer = useRef<number>(undefined);
 
   useEffect(() => () => active.current?.abort(), []);
 
@@ -204,7 +213,6 @@ export function Generator() {
     const controller = new AbortController();
     active.current = controller;
     setError("");
-    setCopyFeedback(null);
     setSourceUrl(url);
     setProgress({ stage: "starting" });
     setPhase("loading");
@@ -235,28 +243,7 @@ export function Generator() {
   function reset() {
     setResult(null);
     setError("");
-    setCopyFeedback(null);
     setPhase("idle");
-  }
-
-  async function copy(target: CopyTarget) {
-    const value = target === "link" ? result?.link : result?.text;
-    if (!value) return;
-    const ok = await writeToClipboard(value);
-    window.clearTimeout(copyTimer.current);
-    setCopyFeedback({ target, ok });
-    copyTimer.current = window.setTimeout(() => setCopyFeedback(null), 2000);
-  }
-
-  function download() {
-    if (!result) return;
-    const blob = new Blob([result.text], { type: "text/plain;charset=utf-8" });
-    const href = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = href;
-    anchor.download = "llms.txt";
-    anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(href), 1000);
   }
 
   return (
@@ -265,9 +252,6 @@ export function Generator() {
         <ResultStage
           result={result}
           sourceUrl={sourceUrl}
-          copyFeedback={copyFeedback}
-          onCopy={copy}
-          onDownload={download}
           onReset={reset}
           onCrawl={() => run(sourceUrl, true)}
         />
@@ -588,6 +572,7 @@ function CopyButton({
   icon: Icon,
   variant,
   feedback,
+  disabled,
   onCopy,
 }: {
   target: CopyTarget;
@@ -595,6 +580,7 @@ function CopyButton({
   icon: LucideIcon;
   variant: "default" | "outline";
   feedback: CopyFeedback | null;
+  disabled?: boolean;
   onCopy: (target: CopyTarget) => void;
 }) {
   const active = feedback?.target === target ? feedback : null;
@@ -604,6 +590,7 @@ function CopyButton({
       type="button"
       variant={variant}
       className={cn(ACTION_CLASS, "lg:min-w-42")}
+      disabled={disabled}
       onClick={() => onCopy(target)}
     >
       <StateIcon data-icon="inline-start" />
@@ -612,129 +599,263 @@ function CopyButton({
   );
 }
 
+function tokenLabel(count: number) {
+  return `≈${numberFormat.format(count)} ${count === 1 ? "token" : "tokens"}`;
+}
+
+function SectionPicker({
+  sections,
+  excluded,
+  onChange,
+}: {
+  sections: ReturnType<typeof indexSections>;
+  excluded: ReadonlySet<number>;
+  onChange: (next: Set<number>) => void;
+}) {
+  function toggle(start: number, checked: boolean) {
+    const next = new Set(excluded);
+    if (checked) next.delete(start);
+    else next.add(start);
+    onChange(next);
+  }
+
+  return (
+    <FieldSet aria-live="off" className="min-w-0 gap-2">
+      <FieldLegend className="sr-only">Sections to export</FieldLegend>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <FieldTitle>
+          Sections · {sections.length - excluded.size} of {sections.length} selected
+        </FieldTitle>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() =>
+            onChange(excluded.size ? new Set() : new Set(sections.map((s) => s.start)))
+          }
+        >
+          {excluded.size ? "Select all" : "Clear all"}
+        </Button>
+      </div>
+      <FieldGroup className="grid max-h-56 grid-cols-1 gap-2 overflow-y-auto p-1 sm:grid-cols-2 lg:grid-cols-4">
+        {sections.map(({ title, start, tokens }) => (
+          <FieldLabel key={start} className="min-w-0">
+            <Field orientation="horizontal">
+              <Checkbox
+                checked={!excluded.has(start)}
+                onCheckedChange={(checked) => toggle(start, checked)}
+              />
+              <FieldContent className="min-w-0">
+                <FieldTitle className="max-w-full wrap-anywhere">{title}</FieldTitle>
+                <FieldDescription>{tokenLabel(tokens)}</FieldDescription>
+              </FieldContent>
+            </Field>
+          </FieldLabel>
+        ))}
+      </FieldGroup>
+    </FieldSet>
+  );
+}
+
+function ResultSummary({
+  result,
+  sourceUrl,
+  tokens,
+  onCrawl,
+}: {
+  result: Result;
+  sourceUrl: string;
+  tokens: number;
+  onCrawl: () => void;
+}) {
+  const publishedUrl = result.mode === "published" ? result.publishedUrl : null;
+  return (
+    <div className="flex min-w-0 flex-col items-center gap-3 text-center">
+      <h2 className="type-headline-lg wrap-anywhere">Your llms.txt is ready</h2>
+      <div className="flex flex-wrap justify-center gap-2">
+        {publishedUrl ? (
+          <CountBadge variant="brand" hint="Links listed in the site's own llms.txt.">
+            {links(result.count)}
+          </CountBadge>
+        ) : (
+          <CountBadge variant="brand" hint="Pages we read and listed in this llms.txt.">
+            {pages(result.count)} indexed
+          </CountBadge>
+        )}
+        <CountBadge
+          variant="secondary"
+          hint="Estimated size of the preview, including links. We approximate one token per four UTF-8 bytes. Counts vary by model and language."
+        >
+          {tokenLabel(tokens)}
+        </CountBadge>
+        {result.failed > 0 && (
+          <CountBadge
+            variant="secondary"
+            hint="Pages we found but couldn't read, so they're not in this llms.txt. They may be broken, blocked, too large, or too slow to load."
+          >
+            {numberFormat.format(result.failed)} unreadable
+          </CountBadge>
+        )}
+      </div>
+      <p className="max-w-full wrap-anywhere text-muted-foreground">
+        Scope · {result.scope === "/" ? "Whole site" : <code>{result.scope}</code>}
+      </p>
+      {publishedUrl ? (
+        <>
+          <MiddleTruncate
+            text={publishedUrl}
+            prefix={result.filtered ? "Filtered from" : "From"}
+            href={publishedUrl}
+            className="text-muted-foreground"
+          />
+          <Button type="button" variant="secondary" size="sm" onClick={onCrawl}>
+            <ScanText data-icon="inline-start" />
+            Generate from the pages instead
+          </Button>
+        </>
+      ) : (
+        <MiddleTruncate
+          text={sourceUrl}
+          prefix="Indexed from"
+          href={sourceUrl}
+          className="text-muted-foreground"
+        />
+      )}
+    </div>
+  );
+}
+
 function ResultStage({
   result,
   sourceUrl,
-  copyFeedback,
-  onCopy,
-  onDownload,
   onReset,
   onCrawl,
 }: {
   result: Result;
   sourceUrl: string;
-  copyFeedback: CopyFeedback | null;
-  onCopy: (target: CopyTarget) => void;
-  onDownload: () => void;
   onReset: () => void;
   /** Resends the URL with `crawl: true`. Offered only on a published result. */
   onCrawl: () => void;
 }) {
-  const publishedUrl = result.mode === "published" ? result.publishedUrl : null;
+  const sections = useMemo(() => indexSections(result.text), [result.text]);
+  const [excluded, setExcluded] = useState(() => new Set<number>());
+  const text = useMemo(
+    () => selectedText(result.text, sections, excluded),
+    [result.text, sections, excluded],
+  );
+  const tokens = useMemo(() => estimateTokens(text), [text]);
+  const link = excluded.size ? null : result.link;
+  const [copyFeedback, setCopyFeedback] = useState<CopyFeedback | null>(null);
+  const copyTimer = useRef<number>(undefined);
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  async function copy(target: CopyTarget) {
+    const value = target === "link" ? link : text;
+    if (!value) return;
+    const ok = await writeToClipboard(value);
+    window.clearTimeout(copyTimer.current);
+    setCopyFeedback({ target, ok });
+    copyTimer.current = window.setTimeout(() => setCopyFeedback(null), 2000);
+  }
+
+  function download() {
+    if (!text) return;
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const href = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.download = "llms.txt";
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
+
   return (
     <CardContent
       role="status"
       aria-label="Generated llms.txt"
       className="flex w-full flex-col gap-6 motion-safe:rise"
     >
-      <div className="flex min-w-0 flex-col items-center gap-3 text-center">
-        <h2 className="type-headline-lg wrap-anywhere">Your llms.txt is ready</h2>
-        <div className="flex flex-wrap justify-center gap-2">
-          {publishedUrl ? (
-            <CountBadge variant="brand" hint="Links listed in the site's own llms.txt.">
-              {links(result.count)}
-            </CountBadge>
-          ) : (
-            <CountBadge variant="brand" hint="Pages we read and listed in this llms.txt.">
-              {pages(result.count)} indexed
-            </CountBadge>
-          )}
-          {result.failed > 0 && (
-            <CountBadge
-              variant="secondary"
-              hint="Pages we found but couldn't read, so they're not in this llms.txt. They may be broken, blocked, too large, or too slow to load."
-            >
-              {numberFormat.format(result.failed)} unreadable
-            </CountBadge>
-          )}
-        </div>
-        <p className="max-w-full wrap-anywhere text-muted-foreground">
-          Scope · {result.scope === "/" ? "Whole site" : <code>{result.scope}</code>}
-        </p>
-        {publishedUrl ? (
-          <>
-            <MiddleTruncate
-              text={publishedUrl}
-              prefix={result.filtered ? "Filtered from" : "From"}
-              href={publishedUrl}
-              className="text-muted-foreground"
-            />
-            <Button type="button" variant="secondary" size="sm" onClick={onCrawl}>
-              <ScanText data-icon="inline-start" />
-              Generate from the pages instead
-            </Button>
-          </>
-        ) : (
-          <MiddleTruncate
-            text={sourceUrl}
-            prefix="Indexed from"
-            href={sourceUrl}
-            className="text-muted-foreground"
-          />
-        )}
-      </div>
+      <ResultSummary result={result} sourceUrl={sourceUrl} tokens={tokens} onCrawl={onCrawl} />
 
       {result.truncated && <TruncatedNotice result={result} />}
 
-      <CodeBlock className="max-h-96 min-h-72 rounded-2xl bg-background text-xs dark:bg-background">
-        {/* aria-live opts out of the stage's status role, which would read the whole file aloud. */}
-        <CodeBlockContent
-          wrap
-          role="region"
-          aria-label="llms.txt content"
-          aria-live="off"
-          className="px-5 py-3 leading-6 data-wrap:wrap-anywhere"
-        >
-          {result.text}
-        </CodeBlockContent>
-      </CodeBlock>
+      {sections.length > 1 && (
+        <SectionPicker
+          sections={sections}
+          excluded={excluded}
+          onChange={(next) => {
+            setExcluded(next);
+            setCopyFeedback(null);
+          }}
+        />
+      )}
+
+      {text ? (
+        <CodeBlock className="max-h-96 min-h-72 rounded-2xl bg-background text-xs dark:bg-background">
+          {/* aria-live opts out of the stage's status role, which would read the whole file aloud. */}
+          <CodeBlockContent
+            wrap
+            role="region"
+            aria-label="llms.txt content"
+            aria-live="off"
+            className="px-5 py-3 leading-6 data-wrap:wrap-anywhere"
+          >
+            {text}
+          </CodeBlockContent>
+        </CodeBlock>
+      ) : (
+        <p className="text-center text-muted-foreground">
+          Select at least one section to preview and export your index.
+        </p>
+      )}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
-        {result.link ? (
+        {link ? (
           <Input
             readOnly
-            value={result.link}
+            value={link}
             aria-label="Link to this llms.txt"
             onFocus={(event) => event.currentTarget.select()}
             className="col-span-full font-mono text-xs lg:flex-1"
           />
+        ) : excluded.size && result.link ? (
+          <p className="col-span-full text-muted-foreground lg:flex-1">
+            The saved link includes every section. Select all to copy it.
+          </p>
         ) : (
           <p className="col-span-full text-muted-foreground lg:flex-1">
             {result.linkProtected
               ? "We kept the previous index at its link. "
               : "We couldn’t save a link this time. "}
-            You can still copy or download this text.
+            {text && "You can still copy or download this text."}
           </p>
         )}
-        {result.link && (
+        {link && (
           <CopyButton
             target="link"
             label="Copy link"
             icon={Link2}
             variant="default"
             feedback={copyFeedback}
-            onCopy={onCopy}
+            onCopy={copy}
           />
         )}
         <CopyButton
           target="text"
           label="Copy text"
           icon={Clipboard}
-          variant={result.link ? "outline" : "default"}
+          variant={link ? "outline" : "default"}
+          disabled={!text}
           feedback={copyFeedback}
-          onCopy={onCopy}
+          onCopy={copy}
         />
-        <Button type="button" variant="outline" className={ACTION_CLASS} onClick={onDownload}>
+        <Button
+          type="button"
+          variant="outline"
+          className={ACTION_CLASS}
+          disabled={!text}
+          onClick={download}
+        >
           <Download data-icon="inline-start" />
           Download
         </Button>
@@ -742,7 +863,7 @@ function ResultStage({
           type="button"
           variant="ghost"
           onClick={onReset}
-          className={cn(ACTION_CLASS, !result.link && "col-span-full")}
+          className={cn(ACTION_CLASS, !link && "col-span-full")}
         >
           <RotateCcw data-icon="inline-start" />
           Start over
